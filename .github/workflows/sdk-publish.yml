@@ -1,0 +1,53 @@
+name: sdk-publish
+
+# Publishes the TerminalV.Extensibility contract to GitHub Packages.
+# Tag sdk-v<version> must match <Version> in src/TerminalV.Extensibility/TerminalV.Extensibility.csproj.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'SDK tag (e.g. sdk-v1.0.0)'
+        required: true
+        default: 'sdk-v1.0.0'
+  push:
+    tags:
+      - 'sdk-v*'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Check tag matches SDK version
+        run: |
+          [xml]$p = Get-Content src/TerminalV.Extensibility/TerminalV.Extensibility.csproj
+          $v = $p.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          if ("sdk-v$v" -ne $env:TAG) { throw "Tag $env:TAG != SDK Version $v" }
+      - name: Pack
+        run: |
+          dotnet pack src/TerminalV.Extensibility/TerminalV.Extensibility.csproj -c Release -o artifacts/sdk
+          if ($LASTEXITCODE -ne 0) { throw 'dotnet pack failed' }
+      - name: Push to GitHub Packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          dotnet nuget push "artifacts/sdk/*.nupkg" `
+            --source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" `
+            --api-key $env:GH_TOKEN --skip-duplicate
+          if ($LASTEXITCODE -ne 0) { throw 'dotnet nuget push failed' }
