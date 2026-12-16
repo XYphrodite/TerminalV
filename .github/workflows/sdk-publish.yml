@@ -47,7 +47,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          dotnet nuget push "artifacts/sdk/*.nupkg" `
+          $package = Get-ChildItem artifacts/sdk -Filter *.nupkg | Select-Object -First 1
+          if (-not $package) { throw 'No .nupkg produced' }
+          dotnet nuget push $package.FullName `
             --source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" `
             --api-key $env:GH_TOKEN --skip-duplicate
           if ($LASTEXITCODE -ne 0) { throw 'dotnet nuget push failed' }
