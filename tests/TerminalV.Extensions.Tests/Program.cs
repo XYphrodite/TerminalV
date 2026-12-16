@@ -284,6 +284,13 @@ try
     System.IO.Compression.ZipFile.CreateFromDirectory(UpdPackage(served, "test.upd", "1.1.0"), remoteZip,
         System.IO.Compression.CompressionLevel.Fastest, includeBaseDirectory: true);
     var remoteHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(remoteZip))).ToLowerInvariant();
+    var servedExt = Path.Combine(updateRoot, "served-ext");
+    var remoteExtZip = Path.Combine(updateRoot, "ext", "test.upd.zip");
+    Directory.CreateDirectory(Path.GetDirectoryName(remoteExtZip)!);
+    System.IO.Compression.ZipFile.CreateFromDirectory(UpdPackage(servedExt, "test.upd", "1.2.0"), remoteExtZip,
+        System.IO.Compression.CompressionLevel.Fastest, includeBaseDirectory: true);
+    var remoteExtHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(remoteExtZip))).ToLowerInvariant();
+    var serveExtIndex = true;
     var serveIndex = true;
     var updatePort = Random.Shared.Next(20000, 60000);
     using var listener = new System.Net.HttpListener();
@@ -299,7 +306,13 @@ try
             catch { return; }
             var path = context.Request.Url!.AbsolutePath;
             byte[]? body = null;
-            if (path == "/extensions.json" && serveIndex)
+            if (path == "/ext/extensions.json" && serveExtIndex)
+                body = System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                {
+                    extensions = new[] { new { id = "test.upd", version = "1.2.0", asset = "test.upd.zip", sha256 = remoteExtHash } }
+                }));
+            else if (path == "/ext/test.upd.zip") body = File.ReadAllBytes(remoteExtZip);
+            else if (path == "/extensions.json" && serveIndex)
                 body = System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
                 {
                     extensions = new[] { new { id = "test.upd", version = "1.1.0", asset = "test.upd.zip", sha256 = remoteHash } }
@@ -341,6 +354,24 @@ try
                 "Fallback probe did not find the update");
         }
         finally { serveIndex = true; }
+    });
+    Check("extension-only release wins when newer, and never breaks the check", () =>
+    {
+        var merged = ExtensionUpdater.CheckMerged(treeA, updateBase, updateBase + "/ext");
+        Assert(merged.Count == 1 && merged[0].AvailableVersion == "1.2.0"
+            && merged[0].PackageUrl.EndsWith("/ext/test.upd.zip") && merged[0].Sha256 == remoteExtHash,
+            "The newer extension-only package must win over the app release");
+        serveExtIndex = false;
+        try
+        {
+            var fallback = ExtensionUpdater.CheckMerged(treeA, updateBase, updateBase + "/ext");
+            Assert(fallback.Count == 1 && fallback[0].AvailableVersion == "1.1.0", "Missing extension-only release must fall back to the app release");
+            var unreachable = ExtensionUpdater.CheckMerged(treeA, updateBase, "http://127.0.0.1:1");
+            Assert(unreachable.Count == 1 && unreachable[0].AvailableVersion == "1.1.0", "An unreachable extension-only release must not break the check");
+        }
+        finally { serveExtIndex = true; }
+        var newer = NewTree("newer", ("test.upd", "1.3.0"));
+        Assert(ExtensionUpdater.CheckMerged(newer, updateBase, updateBase + "/ext").Count == 0, "Installed newer version needs no update");
     });
     Check("up to date and unreachable releases", () =>
     {

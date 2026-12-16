@@ -59,6 +59,8 @@ internal static class ExtensionVersion
 internal static class ExtensionUpdater
 {
     public const string DefaultBaseUrl = "https://github.com/XYphrodite/TerminalV/releases/latest/download";
+    // Rolling, never-"latest" release that carries extension-only updates (see extension-release.yml).
+    public const string ExtensionsBaseUrl = "https://github.com/XYphrodite/TerminalV/releases/download/extensions";
     private const string IndexAsset = "extensions.json";
     private static readonly HttpClient Http = CreateClient();
 
@@ -107,11 +109,48 @@ internal static class ExtensionUpdater
     public static IReadOnlyList<ExtensionUpdateInfo> Check(
         string extensionsRoot, string? baseUrl = null, Action<string>? log = null)
     {
-        var root = (string.IsNullOrWhiteSpace(baseUrl) ? DefaultBaseUrl : baseUrl).TrimEnd('/');
         var installed = ReadInstalled(extensionsRoot);
+        if (installed.Count == 0) return new List<ExtensionUpdateInfo>();
+
+        if (!string.IsNullOrWhiteSpace(baseUrl))
+            return CheckSource(baseUrl.TrimEnd('/'), installed, log, allowProbe: true);
+
+        return CheckMerged(installed, DefaultBaseUrl, ExtensionsBaseUrl, log);
+    }
+
+    // Primary: the latest app release (errors propagate). Secondary: the rolling
+    // extension-only release; it is optional, so it can never break the check.
+    internal static List<ExtensionUpdateInfo> CheckMerged(
+        string extensionsRoot, string primaryUrl, string secondaryUrl, Action<string>? log = null)
+        => CheckMerged(ReadInstalled(extensionsRoot), primaryUrl.TrimEnd('/'), secondaryUrl.TrimEnd('/'), log);
+
+    private static List<ExtensionUpdateInfo> CheckMerged(
+        List<ExtensionManifest> installed, string primaryUrl, string secondaryUrl, Action<string>? log)
+    {
         var updates = new List<ExtensionUpdateInfo>();
         if (installed.Count == 0) return updates;
+        updates.AddRange(CheckSource(primaryUrl, installed, log, allowProbe: true));
+        try
+        {
+            foreach (var candidate in CheckSource(secondaryUrl, installed, log, allowProbe: false))
+            {
+                var existing = updates.FindIndex(u => u.Id == candidate.Id);
+                if (existing < 0) updates.Add(candidate);
+                else if (ExtensionVersion.Compare(candidate.AvailableVersion, updates[existing].AvailableVersion) > 0)
+                    updates[existing] = candidate;
+            }
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"Extension-only release not checked: {ex.Message}");
+        }
+        return updates;
+    }
 
+    private static List<ExtensionUpdateInfo> CheckSource(
+        string root, List<ExtensionManifest> installed, Action<string>? log, bool allowProbe)
+    {
+        var updates = new List<ExtensionUpdateInfo>();
         var index = FetchIndex(root, log);
         foreach (var manifest in installed)
         {
@@ -127,6 +166,7 @@ internal static class ExtensionUpdater
             }
             else
             {
+                if (!allowProbe) continue;
                 // Releases without extensions.json: read the version from the package itself.
                 url = $"{root}/{Uri.EscapeDataString(manifest.Id)}.zip";
                 version = ProbeVersion(url, log);
