@@ -16,6 +16,9 @@ internal sealed class ExtensionManifest
     public int? ApiVersion { get; set; }
     // UI modules and their assets must live below the package's ui/ directory.
     public string? Ui { get; set; }
+    // Optional https base URL of a release (".../releases/latest/download") with extensions.json,
+    // so an extension can ship from its own repository, independently of TerminalV.
+    public string? UpdateUrl { get; set; }
     public ExtensionHostEntry? Host { get; set; }
 
     public static ExtensionManifest Read(string directory)
@@ -37,7 +40,8 @@ internal sealed class ExtensionManifest
                 Name = StringProp(root, "name") ?? "",
                 Version = StringProp(root, "version") ?? "",
                 Description = StringProp(root, "description"),
-                Ui = StringProp(root, "ui")
+                Ui = StringProp(root, "ui"),
+                UpdateUrl = ValidUpdateUrl(StringProp(root, "updateUrl"))
             };
             if (root.TryGetProperty("apiVersion", out var api) && api.ValueKind == JsonValueKind.Number
                 && api.TryGetInt32(out var apiVersion))
@@ -107,6 +111,17 @@ internal sealed class ExtensionManifest
     {
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidDataException("Extension entry paths cannot contain links or junctions.");
+    }
+
+    private static string? ValidUpdateUrl(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 512) return null;
+        if (!Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri)) return null;
+        // https only; plain http is accepted for loopback so tests and local mirrors work.
+        var allowed = uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback);
+        if (!allowed || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query)
+            || !string.IsNullOrEmpty(uri.Fragment)) return null;
+        return uri.AbsoluteUri.TrimEnd('/');
     }
 
     private static string? StringProp(JsonElement element, string name)

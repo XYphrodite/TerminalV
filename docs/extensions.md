@@ -18,7 +18,7 @@ DLL и JS выполняются с правами TerminalV. `AssemblyLoadConte
 
 TerminalV сравнивает версию установленного расширения (`version` в `extension.json`) с версией в последнем GitHub-релизе. Релиз публикует ZIP каждого расширения (`<id>.zip`) и индекс `extensions.json` (`id`, `version`, `asset`, `sha256`); для релизов без индекса версия читается из самого ZIP. Расширения, которых нет в релизе, не обновляются.
 
-**Отдельные релизы расширений (с 0.9.5).** Кроме последнего релиза приложения TerminalV проверяет «плавающий» релиз `extensions` (никогда не `latest`, поэтому `TerminalV update` для приложения он не затрагивает). Для каждого расширения берётся более новая версия из двух источников. Публикуется workflow `extension-release` (Actions → Run workflow, поле `ids`, по умолчанию `terminalv.ai-limits`): он собирает пакет, прогоняет тесты расширений и загружает `<id>.zip`, `.sha256` и объединённый `extensions.json` в релиз `extensions`. Версию расширения поднимайте в его `extension.json`. Старые версии TerminalV такой релиз не видят — для них ставьте вручную: `TerminalV add-extension https://github.com/XYphrodite/TerminalV/releases/download/extensions/<id>.zip --replace`.
+**Расширения из своего репозитория (с 0.9.5).** В `extension.json` можно указать `updateUrl` — https-адрес релиза вида `https://github.com/<owner>/<repo>/releases/latest/download`, в котором лежат `<id>.zip` и `extensions.json` (`id`, `version`, `asset`, `sha256`). TerminalV проверяет этот адрес для такого расширения и берёт более новую версию из него, из последнего релиза приложения и из релиза `extensions` (устаревший источник). Ошибка дополнительного источника проверку не ломает. Так выпускается AI Limits: https://github.com/XYphrodite/terminalv-ai-limits. Для старых версий TerminalV (до 0.9.5) ставьте вручную: `TerminalV add-extension <ссылка на zip> --replace`. Контракт `TerminalV.Extensibility` публикуется как NuGet-пакет на GitHub Packages (тег `sdk-v<версия>`, workflow `sdk-publish`).
 
 - **Проверка:** через 20 секунд после запуска и затем каждые 6 часов; вручную — кнопка «Проверить обновления» в Настройки → Расширения или `TerminalV update --check`.
 - **Уведомление:** при новой версии появляется уведомление с кнопкой «Обновить»; в списке расширений у такого пакета есть кнопка «Обновить», а над списком — «Обновить все».
@@ -114,7 +114,7 @@ export async function activate(api) {
 
 `examples/extensions/terminalv.hello` содержит счётчик, панель, команду, сохранение состояния и фоновое событие C# каждые 30 секунд. Он не устанавливается автоматически.
 
-`examples/extensions/terminalv.ai-limits` показывает в сайдбаре лимиты и доступность Claude, Codex, Grok, agy, MiMo, Kimi и Muse. C#-хост читает только локальные файлы CLI (`~/.claude.json`, `~/.kimi-code/statusline-tokens.json`, `auth.json` и пути бинарей) — без сетевых запросов. Методы: `getState`, `refresh`, `setInterval`, `setOverride` (переопределение путей). Не устанавливается автоматически.
+`terminalv.ai-limits` (лимиты и доступность Claude, Codex, Grok, agy, MiMo, Kimi и Muse) вынесен в отдельный репозиторий: https://github.com/XYphrodite/terminalv-ai-limits. Он не входит в приложение и не устанавливается автоматически.
 
 Соберите пример в CI или на машине для сборок:
 

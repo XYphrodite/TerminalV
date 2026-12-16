@@ -130,9 +130,20 @@ internal static class ExtensionUpdater
         var updates = new List<ExtensionUpdateInfo>();
         if (installed.Count == 0) return updates;
         updates.AddRange(CheckSource(primaryUrl, installed, log, allowProbe: true));
+        // Optional sources never break the check: the extension-only release, and each
+        // extension's own "updateUrl" (an extension released from its own repository).
+        TryMerge(updates, () => CheckSource(secondaryUrl, installed, log, allowProbe: false), log);
+        foreach (var manifest in installed.Where(m => m.UpdateUrl is not null))
+            TryMerge(updates, () => CheckSource(manifest.UpdateUrl!, [manifest], log, allowProbe: false), log);
+        return updates;
+    }
+
+    private static void TryMerge(
+        List<ExtensionUpdateInfo> updates, Func<List<ExtensionUpdateInfo>> source, Action<string>? log)
+    {
         try
         {
-            foreach (var candidate in CheckSource(secondaryUrl, installed, log, allowProbe: false))
+            foreach (var candidate in source())
             {
                 var existing = updates.FindIndex(u => u.Id == candidate.Id);
                 if (existing < 0) updates.Add(candidate);
@@ -142,9 +153,8 @@ internal static class ExtensionUpdater
         }
         catch (Exception ex)
         {
-            log?.Invoke($"Extension-only release not checked: {ex.Message}");
+            log?.Invoke($"Optional extension source not checked: {ex.Message}");
         }
-        return updates;
     }
 
     private static List<ExtensionUpdateInfo> CheckSource(
