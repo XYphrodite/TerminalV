@@ -52,7 +52,7 @@ internal sealed class TerminalBridge : IDisposable
     private readonly SessionClient _host = new();
     private readonly Dictionary<string, Queue<string>> _attachBacklog = new();
     private GatewaySessionInfo[] _gatewaySessions = [];
-    private readonly ExtensionManager? _extensions;
+    private readonly ExtensionHostController? _extensions;
     private readonly string? _extensionsError;
     private int _updateBusy;
     private int _catalogBusy;
@@ -92,9 +92,12 @@ internal sealed class TerminalBridge : IDisposable
         _host.Error += (id, message) => Post(new { type = "error", id, message });
         try
         {
-            _extensions = new ExtensionManager(
-                Path.Combine(AppPaths.Root, "extensions"), Path.Combine(AppPaths.Root, "extension-data"),
-                Post, (id, message) => Diag.Log("extensions", id, message));
+            _extensions = new ExtensionHostController(
+                Path.Combine(AppPaths.Root, "extensions"),
+                Path.Combine(AppPaths.Root, "extension-data"),
+                Post,
+                (id, message) => Diag.Log("extensions", id, message),
+                UpdateExtensionMappings);
             foreach (var (name, directory) in _extensions.UiMappings)
                 _webView.SetVirtualHostNameToFolderMapping(name, directory, CoreWebView2HostResourceAccessKind.Allow);
         }
@@ -446,6 +449,28 @@ internal sealed class TerminalBridge : IDisposable
     }
 
     public Task StopExtensionsAsync() => _extensions?.StopAsync() ?? Task.CompletedTask;
+
+    private void UpdateExtensionMappings(
+        IReadOnlyList<string> previousHosts,
+        IReadOnlyList<(string Host, string Directory)> nextMappings)
+    {
+        if (_disposed || _dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished) return;
+        try
+        {
+            _dispatcher.Invoke(() =>
+            {
+                if (_disposed) return;
+                foreach (var oldHost in previousHosts)
+                {
+                    try { _webView.ClearVirtualHostNameToFolderMapping(oldHost); }
+                    catch { }
+                }
+                foreach (var (name, directory) in nextMappings)
+                    _webView.SetVirtualHostNameToFolderMapping(name, directory, CoreWebView2HostResourceAccessKind.Allow);
+            });
+        }
+        catch (TaskCanceledException) { }
+    }
 
     public void Dispose()
     {

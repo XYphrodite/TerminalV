@@ -5,7 +5,8 @@
   border-top: 1px solid var(--sidebar-edge);
 }
 
-#app.collapsed .extension-sidebar { display: none; }
+#app.collapsed .extension-sidebar,
+#app.collapsed .extension-restart-bar { display: none; }
 .extension-panel { padding: 10px 12px; border-bottom: 1px solid var(--sidebar-edge); }
 .extension-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .extension-panel-toggle {
@@ -46,6 +47,35 @@
 .extension-update-toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .extension-update { color: var(--accent, #6aa9ff); }
 .extension-error { color: var(--danger); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
+.extension-restart-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--sidebar-edge);
+  background: color-mix(in srgb, var(--accent, #6aa9ff) 12%, transparent);
+  font-size: 12px;
+}
+.extension-restart-bar[hidden] { display: none; }
+.extension-restart-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.extension-restart-btn {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--accent, #6aa9ff);
+  background: color-mix(in srgb, var(--accent, #6aa9ff) 20%, transparent);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.extension-restart-btn:disabled { opacity: 0.55; cursor: default; }
+.extension-restart-primary {
+  border-color: var(--accent, #6aa9ff);
+  color: var(--accent, #6aa9ff);
+}
+.extension-restart-inline { margin-top: 6px; }
 .extension-notifications { position: fixed; right: 16px; bottom: 16px; z-index: 1000; display: grid; gap: 8px; max-width: min(360px, calc(100vw - 32px)); }
 .extension-notification { padding: 12px; border: 1px solid var(--sidebar-edge); border-radius: 6px; background: var(--sidebar); color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
 .extension-notification strong { display: block; margin-bottom: 6px; }

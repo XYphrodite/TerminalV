@@ -230,3 +230,73 @@ test("host pushed update catalogs resync and notify the UI once per delivery", a
   assert.equal(seen.length, 1);
   await s.runtime.dispose();
 });
+
+test("restartExtensions disposes scopes, bumps UI modules, and clears uiError", async () => {
+  let cleaned = 0, pingError = false;
+  const s = setup({
+    a: { activate(api) {
+      api.ui.createSidebarPanel({ id: "a", title: "A" });
+      api.commands.register("old", "Old", () => {});
+      api.host.on("ping", () => { if (!pingError) { pingError = true; throw new Error("boom"); } });
+      api.subscriptions.push(() => { cleaned++; });
+    } },
+    "r1/a": { activate(api) {
+      api.ui.createSidebarPanel({ id: "a", title: "A2" });
+      api.commands.register("fresh", "Fresh", () => {});
+    } }
+  });
+  await s.start([s.catalog("a")]);
+  s.runtime.receive({ type: "extensions:event", extensionId: "a", event: "ping", data: null });
+  assert.match(s.runtime.catalog[0].uiError, /boom/);
+
+  const restarting = s.runtime.restartExtensions();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(cleaned, 1);
+  assert.equal(s.surfaces[0].disposed, true);
+  assert.deepEqual(s.runtime.commands("a"), []);
+  const restartMessage = s.messages.at(-1);
+  assert.equal(restartMessage.type, "extensions:restart");
+
+  s.reply(restartMessage, [s.catalog("a", { uiUrl: "r1/a", version: "1.1.0", stagedVersion: null, restartRequired: false })]);
+  await restarting;
+  assert.equal(s.surfaces.length, 2);
+  assert.equal(s.surfaces[1].disposed, false);
+  assert.equal(s.runtime.catalog[0].uiError, undefined);
+  assert.deepEqual(s.runtime.commands("a"), [{ id: "fresh", title: "Fresh" }]);
+  await s.runtime.dispose();
+});
+
+test("host crash marks runtime crashed, tears down panels, and recovers on restartExtensions", async () => {
+  const crashes = [];
+  let cleaned = 0;
+  const s = setup({
+    a: { activate(api) {
+      api.ui.createSidebarPanel({ id: "a", title: "A" });
+      api.subscriptions.push(() => { cleaned++; });
+    } },
+    "r1/a": { activate(api) {
+      api.ui.createSidebarPanel({ id: "a", title: "A2" });
+    } }
+  }, { hostCrash: message => crashes.push(message) });
+  await s.start([s.catalog("a")]);
+  assert.equal(s.runtime.hostCrashed, false);
+
+  const handled = s.runtime.receive({ type: "extensions:host-crashed", error: "Host exited unexpectedly." });
+  assert.equal(handled, true);
+  assert.equal(s.runtime.hostCrashed, true);
+  assert.deepEqual(crashes, ["Host exited unexpectedly."]);
+  assert.equal(cleaned, 1);
+  assert.equal(s.surfaces[0].disposed, true);
+  assert.equal(s.runtime.catalog[0].active, false);
+  assert.equal(s.runtime.catalog[0].error, "Host exited unexpectedly.");
+
+  const restarting = s.runtime.restartExtensions();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  s.reply(s.messages.at(-1), [s.catalog("a", { uiUrl: "r1/a" })]);
+  await restarting;
+  assert.equal(s.runtime.hostCrashed, false);
+  assert.equal(s.runtime.catalog[0].active, true);
+  assert.equal(s.runtime.catalog[0].error, undefined);
+  assert.equal(s.surfaces.length, 2);
+  await s.runtime.dispose();
+});

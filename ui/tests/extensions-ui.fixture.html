@@ -86,6 +86,35 @@
     equal(all.hidden, true);
     equal(doc.getElementById("extension-update-status").textContent.includes("Перезапустите"), true);
   });
+  await check("restart bar shows when restart is needed and Restart reloads updated module in place", async () => {
+    equal(doc.getElementById("extension-restart-bar").hidden, false);
+    equal(doc.getElementById("extensions-restart").classList.contains("extension-restart-primary"), true);
+    equal(Boolean(doc.querySelector(".extension-restart-inline")), true);
+    doc.querySelector('[data-extension-toggle="test.hello"]').click();
+    await delay();
+    doc.getElementById("extensions-restart-sidebar").click();
+    await delay();
+    equal(app.hostMessages.some(message => message.type === "extensions:restart"), true);
+    equal(app.extensionActivations, 2);
+    equal(doc.querySelectorAll("#extension-sidebar .extension-panel").length, 1);
+    equal(doc.getElementById("extension-restart-bar").hidden, true);
+    equal(doc.getElementById("extensions-restart").classList.contains("extension-restart-primary"), false);
+    equal(doc.querySelector(".extension-restart-inline"), null);
+    equal(doc.getElementById("extension-list").textContent.includes("1.1.0"), true);
+  });
+  await check("host crash tears down panels and shows recovery banner until Restart extensions runs", async () => {
+    app.sendHost({ type: "extensions:host-crashed", error: "Host exited unexpectedly." });
+    await delay();
+    equal(doc.querySelectorAll("#extension-sidebar .extension-panel").length, 0);
+    equal(doc.getElementById("extension-restart-bar").hidden, false);
+    equal(doc.getElementById("extension-restart-text").textContent.includes("завершился"), true);
+    doc.getElementById("extensions-restart").click();
+    await delay();
+    equal(app.extensionActivations, 3);
+    equal(doc.querySelectorAll("#extension-sidebar .extension-panel").length, 1);
+    equal(doc.getElementById("extension-restart-bar").hidden, true);
+    equal(doc.querySelector('[data-extension-crash="1"]'), null);
+  });
   await check("unsupported hosts hide extension settings", () => {
     app.sendHost({ type: "init", ...init, extensionsSupported: false });
     equal(doc.getElementById("extension-settings").hidden, true);

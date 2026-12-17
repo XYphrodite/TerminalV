@@ -22,6 +22,10 @@
         </div>
         <div id="tabs" class="tabs" role="tablist" aria-label="Сессии"></div>
         <div id="extension-sidebar" class="extension-sidebar" aria-label="Панели расширений" hidden></div>
+        <div id="extension-restart-bar" class="extension-restart-bar" hidden>
+          <span id="extension-restart-text" class="extension-restart-text"></span>
+          <button id="extensions-restart-sidebar" type="button" class="extension-restart-btn"></button>
+        </div>
         <div class="sidebar-foot">
           <div id="new-tab-split" class="new-tab-split">
             <button id="new-tab" type="button" title="Новая вкладка (Ctrl+Shift+T)" aria-label="Новая вкладка">
@@ -213,11 +217,12 @@
         </section>
         <section id="extension-settings" data-desktop-only aria-labelledby="extensions-title" hidden>
           <h3 id="extensions-title" class="settings-section-label">Расширения</h3>
-          <p class="shortcut-hint">Добавьте папку расширения и перезапустите TerminalV. Включайте только доверенные расширения: они получают доступ к приложению и файлам пользователя.</p>
+          <p class="shortcut-hint">Добавьте папку расширения и нажмите «Перезапустить расширения». Включайте только доверенные расширения: они получают доступ к приложению и файлам пользователя.</p>
           <button id="extensions-open-folder" type="button" class="ghost">Открыть папку расширений</button>
           <div class="extension-update-toolbar">
             <button id="extensions-check-updates" type="button" class="ghost">Проверить обновления</button>
             <button id="extensions-update-all" type="button" class="ghost" hidden>Обновить все</button>
+            <button id="extensions-restart" type="button" class="ghost">Перезапустить расширения</button>
           </div>
           <p id="extension-update-status" class="shortcut-hint" role="status" aria-live="polite"></p>
           <div id="extension-list"></div>

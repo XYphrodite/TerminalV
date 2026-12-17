@@ -1,9 +1,10 @@
 // Trusted modules execute in the application's WebView. This API is not a sandbox.
 export function createExtensionRuntime({ post, createSurface, notify = () => {}, changed = () => {},
-  log = console.error, updates = () => {}, loadModule = (url) => import(/* @vite-ignore */ url), timeoutMs = 35000,
+  log = console.error, updates = () => {}, hostCrash = () => {},
+  loadModule = (url) => import(/* @vite-ignore */ url), timeoutMs = 35000,
   activationTimeoutMs = 15000, updateTimeoutMs = 130000 }) {
   const pending = new Map(), scopes = new Map();
-  let catalog = [], sequence = 0, closed = false;
+  let catalog = [], sequence = 0, closed = false, hostCrashed = false;
   const session = globalThis.crypto.randomUUID();
 
   function request(type, extensionId = null, fields = {}, requestTimeoutMs = timeoutMs) {
@@ -140,9 +141,16 @@ export function createExtensionRuntime({ post, createSurface, notify = () => {},
     } finally { clearTimeout(timer); }
   }
 
+  async function releaseAllScopes() {
+    const active = Array.from(scopes.values());
+    scopes.clear();
+    await Promise.all(active.map(release));
+  }
+
   async function sync(items) {
     if (closed) return;
     if (!Array.isArray(items)) throw new TypeError("Invalid extension catalog.");
+    hostCrashed = false;
     catalog = items.map(item => ({ ...item, uiError: catalog.find(old => old.id === item.id)?.uiError }));
     changed();
     await Promise.all(catalog.map(activate));
@@ -160,6 +168,7 @@ export function createExtensionRuntime({ post, createSurface, notify = () => {},
 
   return {
     get catalog() { return catalog.map(item => ({ ...item })); },
+    get hostCrashed() { return hostCrashed; },
     commands(id) { return Array.from(scopes.get(id)?.commands.values() ?? [], ({ id, title }) => ({ id, title })); },
     execute,
     async refresh() { await sync(await request("extensions:list")); },
@@ -170,6 +179,14 @@ export function createExtensionRuntime({ post, createSurface, notify = () => {},
     async checkUpdates() { await sync(await request("extensions:check-updates", null, {}, updateTimeoutMs)); },
     async update(extensionId = null) {
       await sync(await request("extensions:update", extensionId, {}, updateTimeoutMs));
+    },
+    async restartExtensions() {
+      if (closed) return;
+      await releaseAllScopes();
+      catalog = catalog.map(item => ({ ...item, active: false, uiError: undefined }));
+      changed();
+      const items = await request("extensions:restart", null, {}, updateTimeoutMs);
+      await sync(items);
     },
     openFolder: () => request("extensions:open-folder"),
     receive(message) {
@@ -197,14 +214,25 @@ export function createExtensionRuntime({ post, createSurface, notify = () => {},
         }
         return true;
       }
+      if (message?.type === "extensions:host-crashed") {
+        hostCrashed = true;
+        const messageText = message.error || "Extension host exited unexpectedly.";
+        catalog = catalog.map(item => item.active
+          ? { ...item, active: false, error: item.error || messageText }
+          : { ...item });
+        const cleanup = releaseAllScopes();
+        changed();
+        hostCrash(messageText);
+        cleanup.then(() => { if (!closed) changed(); }, error => log("[extensions] host crash cleanup", error));
+        return true;
+      }
       return false;
     },
     async dispose() {
       if (closed) return;
       closed = true;
       for (const id of pending.keys()) settle(id, new Error("Extension runtime is closed."));
-      await Promise.all(Array.from(scopes.values(), release));
-      scopes.clear();
+      await releaseAllScopes();
     }
   };
 }

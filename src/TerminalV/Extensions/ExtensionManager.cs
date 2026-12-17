@@ -18,6 +18,7 @@ internal sealed class ExtensionManager
     private Task? _stopTask;
     private volatile bool _stopping;
     private readonly string? _updateBaseUrl;
+    private readonly int _uiGeneration;
     private readonly CancellationTokenSource _stopCts = new();
     private readonly SemaphoreSlim _updateGate = new(1, 1);
     private Dictionary<string, ExtensionUpdateInfo> _updates = new(StringComparer.Ordinal);
@@ -25,10 +26,10 @@ internal sealed class ExtensionManager
     public string DirectoryPath { get; }
     public IEnumerable<(string Host, string Directory)> UiMappings => _entries
         .Where(e => e.Manifest?.Ui is not null)
-        .Select(e => (UiHost(e.Manifest!.Id), Path.Combine(e.Directory, "ui")));
+        .Select(e => (UiHost(e.Manifest!.Id, _uiGeneration), Path.Combine(e.Directory, "ui")));
 
     public ExtensionManager(string directory, string dataRoot, Action<object> post, Action<string, string> log,
-        string? updateBaseUrl = null, bool autoCheckUpdates = true)
+        string? updateBaseUrl = null, bool autoCheckUpdates = true, bool applyPendingOnStart = true, int uiGeneration = 0)
     {
         DirectoryPath = directory;
         _dataRoot = dataRoot;
@@ -36,11 +37,15 @@ internal sealed class ExtensionManager
         _post = post;
         _log = log;
         _updateBaseUrl = updateBaseUrl;
+        _uiGeneration = uiGeneration;
         Directory.CreateDirectory(directory);
-        // Staged updates are applied before any package is scanned or loaded.
-        try { ExtensionUpdater.ApplyPending(directory, message => _log("updates", message)); }
-        catch (Exception ex) { _log("updates", ex.ToString()); }
-        ExtensionUpdater.CleanupBackups(directory);
+        if (applyPendingOnStart)
+        {
+            // Staged updates are applied before any package is scanned or loaded.
+            try { ExtensionUpdater.ApplyPending(directory, message => _log("updates", message)); }
+            catch (Exception ex) { _log("updates", ex.ToString()); }
+            ExtensionUpdater.CleanupBackups(directory);
+        }
         _registry = new ExtensionStorage(_database, "$enabled");
         foreach (var package in Directory.EnumerateDirectories(directory).Where(d => !ExtensionUpdater.IsBackupDirectory(d))
             .Order(StringComparer.OrdinalIgnoreCase))
@@ -77,7 +82,7 @@ internal sealed class ExtensionManager
                 updateVersion = _updates.TryGetValue(e.Id, out var update) ? update.AvailableVersion : null,
                 stagedVersion = StagedVersion(e),
                 uiUrl = e.Active && e.Manifest?.Ui is { } ui
-                    ? $"https://{UiHost(e.Id)}/{string.Join("/", ui[3..].Split('/').Select(Uri.EscapeDataString))}" : null
+                    ? $"https://{UiHost(e.Id, _uiGeneration)}/{string.Join("/", ui[3..].Split('/').Select(Uri.EscapeDataString))}" : null
             }).ToArray();
     }
 
@@ -355,7 +360,26 @@ internal sealed class ExtensionManager
         return entry;
     }
 
-    private static string UiHost(string id) => id + ".extensions.terminalv.local";
+    internal static string UiHost(string id, int generation = 0)
+        => generation <= 0 ? id + ".extensions.terminalv.local" : $"r{generation}.{id}.extensions.terminalv.local";
+
+    internal static IReadOnlyList<(string Host, string Directory)> ScanUiMappings(string directory, int generation = 0)
+    {
+        if (!Directory.Exists(directory)) return [];
+        var mappings = new List<(string Host, string Directory)>();
+        foreach (var package in Directory.EnumerateDirectories(directory).Where(d => !ExtensionUpdater.IsBackupDirectory(d))
+            .Order(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var manifest = ExtensionManifest.Read(package);
+                if (manifest.Ui is not null)
+                    mappings.Add((UiHost(manifest.Id, generation), Path.Combine(package, "ui")));
+            }
+            catch { /* invalid packages are reported by ExtensionManager */ }
+        }
+        return mappings;
+    }
 
     private sealed class Entry(string directory)
     {

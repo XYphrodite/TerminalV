@@ -10,6 +10,10 @@ export function createExtensionsUi({ post, document: doc = document }) {
   const notices = doc.getElementById("extension-notifications");
   const checkButton = doc.getElementById("extensions-check-updates");
   const updateAllButton = doc.getElementById("extensions-update-all");
+  const restartButton = doc.getElementById("extensions-restart");
+  const restartBar = doc.getElementById("extension-restart-bar");
+  const restartText = doc.getElementById("extension-restart-text");
+  const restartSidebarButton = doc.getElementById("extensions-restart-sidebar");
   const updateStatus = doc.getElementById("extension-update-status");
   const surfaces = new Map();
   const announced = new Set();
@@ -17,6 +21,10 @@ export function createExtensionsUi({ post, document: doc = document }) {
   let busy = false;
 
   const runtime = createExtensionRuntime({ post, createSurface, notify, changed: render, updates: announce,
+    hostCrash: () => {
+      if (status) status.textContent = t("Extensions_HostCrashed");
+      notifyHostCrash();
+    },
     log: (message, error) => {
       console.error(message, error);
       post({ type: "diag", data: `${message} ${error?.message || error}` });
@@ -95,6 +103,7 @@ export function createExtensionsUi({ post, document: doc = document }) {
 
   // An update is available when the host knows a newer version than the one already staged.
   const updatable = item => Boolean(item.updateVersion) && item.updateVersion !== item.stagedVersion;
+  const pendingRestart = item => Boolean(item.restartRequired || item.stagedVersion);
 
   function setUpdateStatus(text) {
     if (updateStatus) updateStatus.textContent = text;
@@ -129,6 +138,45 @@ export function createExtensionsUi({ post, document: doc = document }) {
     box.append(update, close);
     notices.append(box);
     while (notices.children.length > 3) notices.firstElementChild.remove();
+  }
+
+  function notifyHostCrash() {
+    if (!notices) return;
+    const box = element("div", "extension-notification");
+    box.dataset.extensionCrash = "1";
+    box.append(element("strong", "", "TerminalV"), element("div", "", t("Extensions_HostCrashed")));
+    const restart = element("button", "ghost", t("Extensions_Restart"));
+    restart.type = "button";
+    const close = element("button", "ghost", t("Extensions_Close"));
+    close.type = "button";
+    close.addEventListener("click", () => box.remove());
+    restart.addEventListener("click", () => {
+      box.remove();
+      void restartExtensions();
+    });
+    box.append(restart, close);
+    notices.append(box);
+    while (notices.children.length > 3) notices.firstElementChild.remove();
+  }
+
+  async function restartExtensions() {
+    if (busy) return;
+    busy = true;
+    render();
+    setUpdateStatus(t("Extensions_Restarting"));
+    await run(async () => {
+      try {
+        await runtime.restartExtensions();
+        announced.clear();
+        notices?.querySelectorAll('[data-extension-crash="1"]').forEach(node => node.remove());
+        setUpdateStatus(t("Extensions_Restarted"));
+      } catch (error) {
+        setUpdateStatus("");
+        throw error;
+      }
+    });
+    busy = false;
+    render();
   }
 
   async function checkUpdates() {
@@ -175,14 +223,25 @@ export function createExtensionsUi({ post, document: doc = document }) {
   }
 
   function render() {
+    const catalog = runtime.catalog;
+    const needsRestart = runtime.hostCrashed || catalog.some(pendingRestart);
+    if (restartBar) restartBar.hidden = !needsRestart;
+    if (restartText) restartText.textContent = runtime.hostCrashed ? t("Extensions_HostCrashed") : t("Extensions_RestartBanner");
+    if (restartSidebarButton) {
+      restartSidebarButton.textContent = t("Extensions_Restart");
+      restartSidebarButton.disabled = busy;
+    }
     if (!list) return;
     const focus = doc.activeElement?.dataset.extensionToggle;
     list.replaceChildren();
-    const catalog = runtime.catalog;
     if (checkButton) checkButton.disabled = busy;
     if (updateAllButton) {
       updateAllButton.hidden = !catalog.some(updatable);
       updateAllButton.disabled = busy;
+    }
+    if (restartButton) {
+      restartButton.disabled = busy;
+      restartButton.classList.toggle("extension-restart-primary", needsRestart);
     }
     if (!catalog.length) list.append(element("p", "shortcut-hint", t("Extensions_NoneInstalled")));
     for (const item of catalog) {
@@ -191,7 +250,7 @@ export function createExtensionsUi({ post, document: doc = document }) {
       const toggle = element("input");
       toggle.type = "checkbox";
       toggle.checked = item.enabled;
-      toggle.disabled = !item.valid;
+      toggle.disabled = !item.valid || busy;
       toggle.dataset.extensionToggle = item.id;
       toggle.addEventListener("change", () => {
         toggle.disabled = true;
@@ -209,6 +268,13 @@ export function createExtensionsUi({ post, document: doc = document }) {
       if (item.error || item.uiError) row.append(element("p", "extension-error", item.error || item.uiError));
       if (item.stagedVersion)
         row.append(element("p", "shortcut-hint extension-update", t("Extensions_UpdateStagedVersion", { version: item.stagedVersion })));
+      if (pendingRestart(item)) {
+        const inlineRestart = element("button", "ghost extension-restart-inline extension-restart-primary", t("Extensions_Restart"));
+        inlineRestart.type = "button";
+        inlineRestart.disabled = busy;
+        inlineRestart.addEventListener("click", () => void restartExtensions());
+        row.append(inlineRestart);
+      }
       const commands = element("div", "extension-commands");
       if (updatable(item)) {
         row.append(element("p", "shortcut-hint extension-update", t("Extensions_UpdateAvailable", { version: item.updateVersion })));
@@ -232,12 +298,17 @@ export function createExtensionsUi({ post, document: doc = document }) {
 
   checkButton?.addEventListener("click", () => void run(checkUpdates));
   updateAllButton?.addEventListener("click", () => void applyUpdates(null));
+  restartButton?.addEventListener("click", () => void restartExtensions());
+  restartSidebarButton?.addEventListener("click", () => void restartExtensions());
   doc.getElementById("extensions-open-folder")?.addEventListener("click", () => void run(() => runtime.openFolder()));
   return {
     receive: message => runtime.receive(message),
     initialize({ extensionsSupported, extensionsError, mobile }) {
       if (checkButton) checkButton.textContent = t("Extensions_CheckUpdates");
       if (updateAllButton) updateAllButton.textContent = t("Extensions_UpdateAll");
+      if (restartButton) restartButton.textContent = t("Extensions_Restart");
+      if (restartSidebarButton) restartSidebarButton.textContent = t("Extensions_Restart");
+      if (restartText) restartText.textContent = t("Extensions_RestartBanner");
       if (settings) settings.hidden = mobile === true || (!extensionsSupported && !extensionsError);
       if (extensionsError && status) status.textContent = extensionsError;
       if (!extensionsSupported || mobile === true || initialized) return;

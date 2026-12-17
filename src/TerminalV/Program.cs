@@ -25,6 +25,32 @@ internal static class Program
             return 0;
         }
 
+        if (args.Length >= 5 && args[0].Equals("--extensions-host", StringComparison.OrdinalIgnoreCase))
+        {
+            var extApp = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var exitCode = 0;
+            extApp.Startup += (_, _) => _ = Task.Run(async () =>
+            {
+                try
+                {
+                    exitCode = await TerminalV.Extensions.ExtensionHostProcess.RunAsync(
+                        args[1],
+                        args[2],
+                        int.TryParse(args[3], out var gen) ? gen : 0,
+                        args[4],
+                        args.Length > 5 && !string.IsNullOrWhiteSpace(args[5]) ? args[5] : null,
+                        () => extApp.Dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Normal));
+                }
+                catch
+                {
+                    exitCode = 1;
+                    extApp.Dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Normal);
+                }
+            });
+            extApp.Run();
+            return exitCode;
+        }
+
         if (args.Length >= 2 && args[0].Equals("--pick-background", StringComparison.OrdinalIgnoreCase))
         {
             HideConsole();

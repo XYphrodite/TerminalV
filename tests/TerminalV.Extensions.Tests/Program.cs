@@ -5,6 +5,11 @@ using Microsoft.Data.Sqlite;
 using TerminalV.Extensibility;
 using TerminalV.Extensions;
 
+if (args.Length >= 5 && args[0] == "--extensions-host")
+{
+    var updateBaseArg = args.Length >= 6 ? args[5] : null;
+    return await ExtensionHostProcess.RunAsync(args[1], args[2], int.Parse(args[3]), args[4], updateBaseArg);
+}
 if (args.Length == 0)
 {
     // DLL unloading is cooperative. Match package replacement in the real app:
@@ -486,8 +491,124 @@ try
         Assert(ExtensionUpdater.IsBackupDirectory(leftover) && !ExtensionUpdater.IsBackupDirectory(treeB), "Backup name detection");
     });
 
+    // Out-of-process extension host lifecycle: stopping the child process unlocks DLLs on Windows
+    // so staged updates and enablement changes apply via extensions:restart with bumped UI hosts.
+    var oopRoot = Path.Combine(root, "oop");
+    var oopExt = Path.Combine(oopRoot, "extensions");
+    var oopData = Path.Combine(oopRoot, "data");
+    Directory.CreateDirectory(oopExt);
+    Directory.CreateDirectory(oopData);
+    WriteHelloVersion(oopExt, "1.0.0");
+    new ExtensionStorage(Path.Combine(oopData, "extensions.db"), "$enabled").Set("terminalv.hello", "true");
+    var oopMessages = new ConcurrentQueue<JsonElement>();
+    var mappingUpdates = new List<(IReadOnlyList<string> Removed, IReadOnlyList<(string Host, string Directory)> Added)>();
+    var controller = new ExtensionHostController(
+        oopExt,
+        oopData,
+        payload => oopMessages.Enqueue(JsonSerializer.SerializeToElement(payload)),
+        (id, msg) => Console.WriteLine($"[host:{id}] {msg}"),
+        (removed, added) => mappingUpdates.Add((removed, added)),
+        updateBaseUrl: updateBase,
+        hostEntryAssembly: typeof(BrokenExtension).Assembly.Location);
+    try
+    {
+        var initialList = (await HostRequest("extensions:list")).GetProperty("result");
+        var initialHello = Item(initialList, "terminalv.hello");
+        var initialInvoke = await HostRequest("extensions:invoke", "terminalv.hello", "increment");
+        Check("out-of-process host activates extensions and serves RPC across the pipe", () =>
+        {
+            Assert(initialHello.GetProperty("active").GetBoolean(), "Expected oop extension to activate");
+            Assert(initialHello.GetProperty("version").GetString() == "1.0.0", "Expected initial version 1.0.0");
+            Assert(initialHello.GetProperty("uiUrl").GetString() ==
+                "https://terminalv.hello.extensions.terminalv.local/main.js", "Unexpected initial uiUrl");
+            Assert(initialInvoke.GetProperty("result").GetProperty("count").GetInt32() == 1,
+                "Expected oop increment to return 1");
+        });
+
+        WriteHelloVersion(ExtensionUpdater.PendingRoot(oopExt), "1.1.0");
+        var beforeRestartList = (await HostRequest("extensions:list")).GetProperty("result");
+        Assert(Item(beforeRestartList, "terminalv.hello").GetProperty("stagedVersion").GetString() == "1.1.0",
+            "Expected staged 1.1.0 while child process holds DLL");
+
+        var restartedList = (await HostRequest("extensions:restart")).GetProperty("result");
+        var afterRestartHello = Item(restartedList, "terminalv.hello");
+        var afterRestartInvoke = await HostRequest("extensions:invoke", "terminalv.hello", "getState");
+        Check("extensions:restart stops child host, unlocks DLLs, applies update, and bumps UI host generation", () =>
+        {
+            Assert(afterRestartHello.GetProperty("active").GetBoolean(), "Expected restarted extension to be active");
+            Assert(afterRestartHello.GetProperty("version").GetString() == "1.1.0", "Staged update did not apply");
+            Assert(afterRestartHello.GetProperty("stagedVersion").ValueKind == JsonValueKind.Null, "Staged marker left");
+            Assert(!afterRestartHello.GetProperty("restartRequired").GetBoolean(), "restartRequired not cleared");
+            Assert(afterRestartHello.GetProperty("uiUrl").GetString() ==
+                "https://r1.terminalv.hello.extensions.terminalv.local/main.js", "UI generation host did not bump");
+            Assert(afterRestartInvoke.GetProperty("result").GetProperty("count").GetInt32() == 1,
+                "Persisted state did not survive out-of-process restart");
+            Assert(mappingUpdates.Count == 1, "Expected 1 UI mapping swap");
+            Assert(mappingUpdates[0].Removed.Contains("terminalv.hello.extensions.terminalv.local"),
+                "Previous virtual host was not scheduled for removal");
+            Assert(mappingUpdates[0].Added.Any(m => m.Host == "r1.terminalv.hello.extensions.terminalv.local"),
+                "Bumped virtual host mapping was not registered");
+        });
+
+        await HostRequest("extensions:set-enabled", "terminalv.hello", enabled: false);
+        var disabledList = (await HostRequest("extensions:restart")).GetProperty("result");
+        var disabledHello = Item(disabledList, "terminalv.hello");
+        Check("extensions:restart applies disablement cleanly without app restart", () =>
+        {
+            Assert(!disabledHello.GetProperty("enabled").GetBoolean(), "Expected extension disabled");
+            Assert(!disabledHello.GetProperty("active").GetBoolean(), "Expected disabled extension inactive");
+            Assert(!disabledHello.GetProperty("restartRequired").GetBoolean(), "Expected restartRequired cleared");
+        });
+    }
+    finally
+    {
+        await controller.StopAsync();
+    }
+
     listener.Stop();
     Console.WriteLine($"Passed {checks} extension checks.");
+
+    async Task<JsonElement> HostRequest(string type, string? id = null, string? method = null,
+        object? args = null, bool enabled = false)
+    {
+        var requestId = Guid.NewGuid().ToString("N");
+        var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var reg = cts.Token.Register(() => tcs.TrySetCanceled(cts.Token));
+        await controller.HandleAsync(type, id, requestId, method,
+            args is null ? null : JsonSerializer.SerializeToElement(args), enabled);
+        while (!tcs.Task.IsCompleted)
+        {
+            while (oopMessages.TryDequeue(out var msg))
+            {
+                if (msg.TryGetProperty("requestId", out var r) && r.GetString() == requestId)
+                {
+                    tcs.TrySetResult(msg);
+                    break;
+                }
+            }
+            if (!tcs.Task.IsCompleted) await Task.Delay(10, cts.Token);
+        }
+        var resp = await tcs.Task;
+        if (!resp.TryGetProperty("result", out _))
+            Console.WriteLine($"HostRequest({type}) failed: {resp}");
+        return resp;
+    }
+
+    static void WriteHelloVersion(string targetRoot, string version)
+    {
+        var dir = Path.Combine(targetRoot, "terminalv.hello");
+        Directory.CreateDirectory(Path.Combine(dir, "ui"));
+        Directory.CreateDirectory(Path.Combine(dir, "host"));
+        File.WriteAllText(Path.Combine(dir, "ui", "main.js"), "export function activate() {}");
+        var assembly = Path.GetFileName(typeof(HelloExtension.HelloExtension).Assembly.Location);
+        File.Copy(typeof(HelloExtension.HelloExtension).Assembly.Location, Path.Combine(dir, "host", assembly), overwrite: true);
+        File.WriteAllText(Path.Combine(dir, "extension.json"), JsonSerializer.Serialize(new
+        {
+            id = "terminalv.hello", name = "terminalv.hello", version, apiVersion = 1, ui = "ui/main.js",
+            host = new { assembly = "host/" + assembly, type = typeof(HelloExtension.HelloExtension).FullName }
+        }));
+    }
 
     ExtensionManager NewManager()
     {
