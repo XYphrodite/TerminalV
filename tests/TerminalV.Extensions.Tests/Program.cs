@@ -565,6 +565,37 @@ try
         await controller.StopAsync();
     }
 
+    Check("ui router swaps generation hosts atomically and blocks path traversal", () =>
+    {
+        var router = new ExtensionUiRouter();
+        var uiV1 = Path.Combine(oopExt, "router-v1", "ui");
+        var uiV2 = Path.Combine(oopExt, "router-v2", "ui");
+        Directory.CreateDirectory(uiV1);
+        Directory.CreateDirectory(uiV2);
+        File.WriteAllText(Path.Combine(uiV1, "main.js"), "v1");
+        File.WriteAllText(Path.Combine(uiV1, "style.css"), "body{}");
+        File.WriteAllText(Path.Combine(oopExt, "router-v1", "secret.txt"), "secret");
+        File.WriteAllText(Path.Combine(uiV2, "main.js"), "v2");
+
+        router.UpdateMappings([("terminalv.ai-limits.extensions.terminalv.local", uiV1)]);
+        Assert(router.TryResolveFile("https://terminalv.ai-limits.extensions.terminalv.local/main.js", out var p1, out var ct1)
+            && p1 == Path.Combine(uiV1, "main.js") && ct1.StartsWith("text/javascript"), "Failed to resolve v1 main.js");
+        Assert(router.TryResolveFile("https://terminalv.ai-limits.extensions.terminalv.local/style.css", out _, out var ctCss)
+            && ctCss.StartsWith("text/css"), "Wrong MIME type for CSS");
+        Assert(!router.TryResolveFile("https://terminalv.ai-limits.extensions.terminalv.local/../secret.txt", out _, out _),
+            "Allowed raw path traversal");
+        Assert(!router.TryResolveFile("https://terminalv.ai-limits.extensions.terminalv.local/%2e%2e%2fsecret.txt", out _, out _),
+            "Allowed encoded path traversal");
+        Assert(!router.TryResolveFile("http://terminalv.ai-limits.extensions.terminalv.local/main.js", out _, out _),
+            "Allowed non-HTTPS scheme");
+
+        router.UpdateMappings([("r1.terminalv.ai-limits.extensions.terminalv.local", uiV2)]);
+        Assert(!router.TryResolveFile("https://terminalv.ai-limits.extensions.terminalv.local/main.js", out _, out _),
+            "Old generation host was still served");
+        Assert(router.TryResolveFile("https://r1.terminalv.ai-limits.extensions.terminalv.local/main.js", out var p2, out _)
+            && p2 == Path.Combine(uiV2, "main.js"), "Failed to resolve r1 bumped host");
+    });
+
     listener.Stop();
     Console.WriteLine($"Passed {checks} extension checks.");
 

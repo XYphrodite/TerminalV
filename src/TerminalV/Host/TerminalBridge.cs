@@ -53,6 +53,7 @@ internal sealed class TerminalBridge : IDisposable
     private readonly Dictionary<string, Queue<string>> _attachBacklog = new();
     private GatewaySessionInfo[] _gatewaySessions = [];
     private readonly ExtensionHostController? _extensions;
+    private readonly ExtensionUiRouter _uiRouter = new();
     private readonly string? _extensionsError;
     private int _updateBusy;
     private int _catalogBusy;
@@ -90,6 +91,8 @@ internal sealed class TerminalBridge : IDisposable
         _host.Exited += (id, code) => Post(new { type = "exit", id, code });
         _host.DirectoryChanged += (id, cwd, notice) => Post(new { type = "cwd", id, cwd, notice });
         _host.Error += (id, message) => Post(new { type = "error", id, message });
+        _webView.AddWebResourceRequestedFilter("https://*" + ExtensionUiRouter.HostSuffix + "/*", CoreWebView2WebResourceContext.All);
+        _webView.WebResourceRequested += OnExtensionResourceRequested;
         try
         {
             _extensions = new ExtensionHostController(
@@ -98,8 +101,7 @@ internal sealed class TerminalBridge : IDisposable
                 Post,
                 (id, message) => Diag.Log("extensions", id, message),
                 UpdateExtensionMappings);
-            foreach (var (name, directory) in _extensions.UiMappings)
-                _webView.SetVirtualHostNameToFolderMapping(name, directory, CoreWebView2HostResourceAccessKind.Allow);
+            _uiRouter.UpdateMappings(_extensions.UiMappings);
         }
         catch (Exception ex)
         {
@@ -454,22 +456,57 @@ internal sealed class TerminalBridge : IDisposable
         IReadOnlyList<string> previousHosts,
         IReadOnlyList<(string Host, string Directory)> nextMappings)
     {
-        if (_disposed || _dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished) return;
+        if (_disposed) return;
+        _uiRouter.UpdateMappings(nextMappings);
+    }
+
+    private void OnExtensionResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
+    {
+        var uri = e.Request.Uri;
+        if (!ExtensionUiRouter.IsExtensionRequest(uri))
+            return;
+
+        const string corsHeaders =
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n" +
+            "Access-Control-Allow-Headers: *\r\n" +
+            "Cache-Control: no-store";
+
+        if (string.Equals(e.Request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase))
+        {
+            e.Response = _webView.Environment.CreateWebResourceResponse(null, 204, "No Content", corsHeaders);
+            return;
+        }
+
+        if (!string.Equals(e.Request.Method, "GET", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(e.Request.Method, "HEAD", StringComparison.OrdinalIgnoreCase))
+        {
+            e.Response = _webView.Environment.CreateWebResourceResponse(null, 405, "Method Not Allowed", corsHeaders);
+            return;
+        }
+
+        if (!_uiRouter.TryResolveFile(uri, out var filePath, out var contentType))
+        {
+            e.Response = _webView.Environment.CreateWebResourceResponse(null, 404, "Not Found", corsHeaders);
+            return;
+        }
+
         try
         {
-            _dispatcher.Invoke(() =>
-            {
-                if (_disposed) return;
-                foreach (var oldHost in previousHosts)
-                {
-                    try { _webView.ClearVirtualHostNameToFolderMapping(oldHost); }
-                    catch { }
-                }
-                foreach (var (name, directory) in nextMappings)
-                    _webView.SetVirtualHostNameToFolderMapping(name, directory, CoreWebView2HostResourceAccessKind.Allow);
-            });
+            Stream? content = string.Equals(e.Request.Method, "HEAD", StringComparison.OrdinalIgnoreCase)
+                ? null
+                : new MemoryStream(File.ReadAllBytes(filePath), writable: false);
+            e.Response = _webView.Environment.CreateWebResourceResponse(
+                content,
+                200,
+                "OK",
+                $"Content-Type: {contentType}\r\n{corsHeaders}");
         }
-        catch (TaskCanceledException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Diag.Log("extensions", "Extension UI asset read failed", ex.Message);
+            e.Response = _webView.Environment.CreateWebResourceResponse(null, 404, "Not Found", corsHeaders);
+        }
     }
 
     public void Dispose()
@@ -480,6 +517,7 @@ internal sealed class TerminalBridge : IDisposable
         }
 
         _disposed = true;
+        try { _webView.WebResourceRequested -= OnExtensionResourceRequested; } catch { }
         _ = StopExtensionsAsync();
         _updateCts.Cancel();
         _updateCts.Dispose();
