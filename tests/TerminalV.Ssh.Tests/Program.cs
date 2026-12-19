@@ -653,6 +653,66 @@ CheckAsync("Gateway preserves terminal modes across host and live replay truncat
 CheckAsync("Gateway binary S->C path: handshake, history and live as Binary frames", GatewayBinaryChecks.Run);
 CheckAsync("Gateway HTTP upload endpoint and client streaming", GatewayUploadChecks.Run);
 CheckAsync("Mobile v0.8.26 adversarial verification (extension sanitization, boundaries, cleanup)", AdversarialMobileChecks.Run);
+
+Check("MirrorClientService normalizes gateway URLs cleanly", () =>
+{
+    if (TerminalV.Gateway.MirrorClientService.NormalizeUrl("100.64.0.10") != "ws://100.64.0.10:5454")
+        throw new Exception("Expected default ws:// and :5454");
+    if (TerminalV.Gateway.MirrorClientService.NormalizeUrl("https://xeon.tail:6000/ignored") != "wss://xeon.tail:6000")
+        throw new Exception("Expected https -> wss authority");
+    if (!TerminalV.Gateway.MirrorClientService.IsMirrorId("mirror:s1") || TerminalV.Gateway.MirrorClientService.IsMirrorId("s1"))
+        throw new Exception("IsMirrorId mismatch");
+});
+
+CheckAsync("PC-to-PC MirrorClientService connects to GatewayServer, attaches, writes, creates, and detaches safely", async () =>
+{
+    var port = 0;
+    using (var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
+    {
+        probe.Start();
+        port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+    }
+
+    var backend = new FakeGatewayBackend(["remote-1"]);
+    var catalog = new[] { new GatewaySessionInfo { Id = "remote-1", Title = "PowerShell", Active = true, Live = true } };
+    using var server = new TerminalV.Gateway.GatewayServer(backend, port, token: "secret-tok", sessionCatalog: () => catalog, loopbackOnly: true);
+    server.Start();
+
+    var posted = new System.Collections.Concurrent.ConcurrentQueue<System.Text.Json.JsonElement>();
+    using var mirror = new TerminalV.Gateway.MirrorClientService(
+        payload => posted.Enqueue(System.Text.Json.JsonSerializer.SerializeToElement(payload)),
+        (_, _) => { });
+
+    await mirror.ConnectAsync($"localhost:{port}", "secret-tok");
+    if (!mirror.IsConnected || mirror.Catalog.Length != 1 || mirror.Catalog[0].Id != "mirror:remote-1")
+        throw new Exception("Mirror did not load remote catalog");
+
+    await mirror.AttachAsync("mirror:remote-1", 100, 28);
+    var deadline = DateTime.UtcNow.AddSeconds(5);
+    while (DateTime.UtcNow < deadline && !posted.Any(m => m.GetProperty("type").GetString() == "data"
+        && m.GetProperty("data").GetString()!.Contains("snapshot:remote-1")))
+        await Task.Delay(20);
+    if (!posted.Any(m => m.GetProperty("type").GetString() == "data" && m.GetProperty("data").GetString()!.Contains("snapshot:remote-1")))
+        throw new Exception("Missing mirror replay snapshot");
+
+    mirror.Write("mirror:remote-1", "echo hi\r");
+    deadline = DateTime.UtcNow.AddSeconds(5);
+    while (DateTime.UtcNow < deadline && !backend.Writes.Contains("echo hi\r"))
+        await Task.Delay(20);
+    if (!backend.Writes.Contains("echo hi\r"))
+        throw new Exception("Mirror write did not reach GatewayServer backend");
+
+    // Detaching locally must NOT kill the remote PC's session.
+    mirror.Detach("mirror:remote-1");
+    await Task.Delay(50);
+    if (backend.Kills.Count != 0)
+        throw new Exception("Detaching mirror tab killed remote session");
+
+    await mirror.DisconnectAsync();
+    if (mirror.IsConnected)
+        throw new Exception("Mirror remained connected after DisconnectAsync");
+});
+
 Console.WriteLine($"Ssh checks: {passed} passed, {failed} failed.");
 if (failed > 0) Environment.Exit(1);
 

@@ -6,6 +6,8 @@ import {
   gatewayStatusText,
   gatewayConnectHint,
   generateGatewayToken,
+  normalizeMirrorUrl,
+  mirrorStatusText,
 } from "../src/gateway-settings.js";
 
 test("gateway settings default to enabled :5454 with empty token", () => {
@@ -44,4 +46,16 @@ test("generated token is base64url without padding", () => {
   const token = generateGatewayToken((n) => new Uint8Array(n).fill(7));
   assert.match(token, /^[A-Za-z0-9_-]+$/);
   assert.equal(token.length, 32);
+});
+
+test("mirror url normalization and status formatting handle host, scheme, and errors", () => {
+  assert.equal(normalizeMirrorUrl("100.64.0.10"), "ws://100.64.0.10:5454");
+  assert.equal(normalizeMirrorUrl("xeon:6000"), "ws://xeon:6000");
+  assert.equal(normalizeMirrorUrl("https://pc.tail:7000/abc"), "wss://pc.tail:7000");
+  assert.equal(normalizeMirrorUrl(""), "");
+
+  assert.equal(mirrorStatusText({ status: "disconnected" }), "Mirror не подключён.");
+  assert.equal(mirrorStatusText({ status: "connecting" }), "Подключение к удалённому ПК…");
+  assert.equal(mirrorStatusText({ status: "connected", host: "xeon:5454", sessions: [{}, {}] }), "Подключено к xeon:5454 · сессий: 2.");
+  assert.equal(mirrorStatusText({ status: "error", error: "401" }), "Ошибка Mirror: 401");
 });

@@ -50,6 +50,7 @@ internal sealed class TerminalBridge : IDisposable
     private readonly CancellationTokenSource _updateCts = new();
     private readonly AppDatabase _db = new();
     private readonly SessionClient _host = new();
+    private readonly MirrorClientService _mirror;
     private readonly Dictionary<string, Queue<string>> _attachBacklog = new();
     private GatewaySessionInfo[] _gatewaySessions = [];
     private readonly ExtensionHostController? _extensions;
@@ -91,6 +92,7 @@ internal sealed class TerminalBridge : IDisposable
         _host.Exited += (id, code) => Post(new { type = "exit", id, code });
         _host.DirectoryChanged += (id, cwd, notice) => Post(new { type = "cwd", id, cwd, notice });
         _host.Error += (id, message) => Post(new { type = "error", id, message });
+        _mirror = new MirrorClientService(Post, (id, message) => Diag.Log("mirror", id, message));
         _webView.AddWebResourceRequestedFilter("https://*" + ExtensionUiRouter.HostSuffix + "/*", CoreWebView2WebResourceContext.All);
         _webView.WebResourceRequested += OnExtensionResourceRequested;
         try
@@ -254,15 +256,28 @@ internal sealed class TerminalBridge : IDisposable
                 Create(message, restart: true);
                 break;
             case "attach":
-                if (message.Id is { } attachingId && !_attachBacklog.ContainsKey(attachingId))
+                if (message.Id is { } attachingId)
                 {
-                    _attachBacklog[attachingId] = new Queue<string>();
-                    _ = AttachDesktopAsync(attachingId, message.Cols ?? 80, message.Rows ?? 24);
+                    if (MirrorClientService.IsMirrorId(attachingId))
+                    {
+                        _ = _mirror.AttachAsync(attachingId, message.Cols ?? 80, message.Rows ?? 24);
+                        break;
+                    }
+                    if (!_attachBacklog.ContainsKey(attachingId))
+                    {
+                        _attachBacklog[attachingId] = new Queue<string>();
+                        _ = AttachDesktopAsync(attachingId, message.Cols ?? 80, message.Rows ?? 24);
+                    }
                 }
                 break;
             case "write":
                 if (message.Id is not null && message.Data is not null)
                 {
+                    if (MirrorClientService.IsMirrorId(message.Id))
+                    {
+                        _mirror.Write(message.Id, message.Data);
+                        break;
+                    }
                     var isPaste = message.Data.Contains("\u001b[200~");
                     var swBridge = Stopwatch.StartNew();
                     if (isPaste || message.Data.Length > 4000)
@@ -314,6 +329,11 @@ internal sealed class TerminalBridge : IDisposable
                 {
                     var cols = message.Cols ?? 80;
                     var rows = message.Rows ?? 24;
+                    if (MirrorClientService.IsMirrorId(message.Id))
+                    {
+                        _mirror.Resize(message.Id, cols, rows);
+                        break;
+                    }
                     if (_host.Ensure())
                     {
                         GatewayBackend.ResizeDesktop(message.Id, cols, rows);
@@ -447,6 +467,28 @@ internal sealed class TerminalBridge : IDisposable
             case "pick-background":
                 PickBackground();
                 break;
+            case "mirror-connect":
+                _ = RunMirrorAsync(() => _mirror.ConnectAsync(message.Url ?? message.Uri, message.Token));
+                break;
+            case "mirror-refresh":
+                _ = RunMirrorAsync(() => _mirror.RefreshAsync());
+                break;
+            case "mirror-disconnect":
+                _ = RunMirrorAsync(() => _mirror.DisconnectAsync());
+                break;
+            case "mirror-create":
+                _ = RunMirrorAsync(() => _mirror.CreateRemoteSessionAsync(message.Cols ?? 80, message.Rows ?? 24));
+                break;
+        }
+    }
+
+    private async Task RunMirrorAsync(Func<Task> action)
+    {
+        try { await action().ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            Diag.Log("mirror", "command failed", ex.Message);
+            Post(new { type = "mirror-state", status = "error", error = ex.Message, sessions = _mirror.Catalog });
         }
     }
 
@@ -523,6 +565,7 @@ internal sealed class TerminalBridge : IDisposable
         _updateCts.Dispose();
         _db.Dispose();
         GatewayBackend.Dispose();
+        _mirror.Dispose();
         _attachBacklog.Clear();
         _host.Dispose();
         foreach (var id in _sessions.Keys)
@@ -796,6 +839,11 @@ internal sealed class TerminalBridge : IDisposable
 
     private void Kill(string id)
     {
+        if (MirrorClientService.IsMirrorId(id))
+        {
+            _mirror.Detach(id);
+            return;
+        }
         if (_host.Ensure())
         {
             _host.Kill(id);

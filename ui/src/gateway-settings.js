@@ -43,3 +43,30 @@ export function generateGatewayToken(randomSource) {
   for (const b of bytes) binary += String.fromCharCode(b);
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
+
+export function normalizeMirrorUrl(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  let candidate = trimmed;
+  if (/^http:\/\//i.test(candidate)) candidate = "ws://" + candidate.slice(7);
+  else if (/^https:\/\//i.test(candidate)) candidate = "wss://" + candidate.slice(8);
+  else if (!/^wss?:\/\//i.test(candidate)) candidate = "ws://" + candidate;
+  try {
+    const url = new URL(candidate);
+    if (!url.hostname) return "";
+    if (!url.port) url.port = String(GATEWAY_DEFAULT_PORT);
+    return `${url.protocol}//${url.host}`;
+  } catch {
+    return "";
+  }
+}
+
+export function mirrorStatusText(state) {
+  if (!state || state.status === "disconnected") return t("Mirror_Disconnected");
+  if (state.status === "connecting") return t("Mirror_Connecting");
+  if (state.status === "error") return t("Mirror_Error", { error: state.error || "?" });
+  if (state.status === "connected") {
+    return t("Mirror_Connected", { host: state.host || state.url || "", count: state.sessions?.length ?? 0 });
+  }
+  return t("Mirror_Disconnected");
+}

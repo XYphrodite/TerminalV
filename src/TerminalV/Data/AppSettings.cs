@@ -18,6 +18,8 @@ internal sealed class AppSettings
     [System.Text.Json.Serialization.JsonConverter(typeof(NullToDefaultConverter<int>))]
     public int GatewayPort { get; set; } = 5454;
     public string GatewayToken { get; set; } = "";
+    public string MirrorUrl { get; set; } = "";
+    public string MirrorToken { get; set; } = "";
     public bool MobileFitMode { get; set; } = true;
     public string Language { get; set; } = "ru";
 }

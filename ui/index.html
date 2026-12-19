@@ -26,6 +26,12 @@
           <span id="extension-restart-text" class="extension-restart-text"></span>
           <button id="extensions-restart-sidebar" type="button" class="extension-restart-btn"></button>
         </div>
+        <div id="mirror-bar" class="mirror-bar" data-desktop-only hidden>
+          <span id="mirror-bar-label" class="mirror-bar-label"></span>
+          <button id="mirror-bar-new" type="button" class="ghost" title="Новая сессия на удалённом ПК">+</button>
+          <button id="mirror-bar-refresh" type="button" class="ghost" title="Обновить список сессий">↻</button>
+          <button id="mirror-bar-disconnect" type="button" class="ghost" title="Отключиться">×</button>
+        </div>
         <div class="sidebar-foot">
           <div id="new-tab-split" class="new-tab-split">
             <button id="new-tab" type="button" title="Новая вкладка (Ctrl+Shift+T)" aria-label="Новая вкладка">
@@ -206,6 +212,19 @@
         <p id="gateway-hint" class="shortcut-hint"></p>
         <p class="shortcut-hint">Вход с телефона через Tailscale: выберите этот ПК в приложении и подтвердите доступ здесь.</p>
         <button id="tailnet-revoke" type="button" class="ghost">Отозвать доступ телефонов</button>
+        </section>
+        <section id="mirror-settings" data-desktop-only aria-labelledby="mirror-title">
+          <h3 id="mirror-title" class="settings-section-label">Зеркало другого ПК (Mirror)</h3>
+          <label class="field-label" for="mirror-url">Адрес шлюза (Tailscale / IP:порт)</label>
+          <input id="mirror-url" type="text" placeholder="ws://100.x.y.z:5454" autocomplete="off" spellcheck="false" />
+          <label class="field-label" for="mirror-token">Токен шлюза</label>
+          <input id="mirror-token" type="password" placeholder="Необязательно, если токен отключён" autocomplete="off" spellcheck="false" />
+          <div class="extension-update-toolbar">
+            <button id="mirror-connect" type="button">Подключиться</button>
+            <button id="mirror-refresh" type="button" class="ghost" hidden>Обновить список</button>
+            <button id="mirror-disconnect" type="button" class="ghost" hidden>Отключиться</button>
+          </div>
+          <p id="mirror-status" class="shortcut-status" role="status" aria-live="polite" aria-atomic="true"></p>
         </section>
         <section id="shortcut-settings" data-desktop-only aria-labelledby="shortcuts-title">
           <h3 id="shortcuts-title" class="settings-section-label">Ярлыки приложения</h3>

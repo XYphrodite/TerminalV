@@ -36,7 +36,7 @@ import { createShortcuts } from "./shortcuts.js";
 import { createMobileKeys, MOBILE_KEY_SEQUENCES } from "./mobile-keys.js";
 import { WRITE_CHUNK, chunkText } from "./write-chunk.js";
 import { shouldStoreAsFile, PASTE_FILE_STORE_TIMEOUT_MS, pasteTextForClipboard, formatPastedPath } from "./paste-file.js";
-import { normalizeGatewaySettings, gatewayStatusText, gatewayConnectHint, generateGatewayToken } from "./gateway-settings.js";
+import { normalizeGatewaySettings, gatewayStatusText, gatewayConnectHint, generateGatewayToken, normalizeMirrorUrl, mirrorStatusText } from "./gateway-settings.js";
 import { updateProgressView } from "./update-progress.js";
 import { init as initI18n, t } from "./i18n.js";
 
@@ -78,6 +78,17 @@ const gatewayStatusEl = document.getElementById("gateway-status");
 const gatewayHintEl = document.getElementById("gateway-hint");
 const gatewayCopyBtn = document.getElementById("gateway-copy");
 const gatewayRegenBtn = document.getElementById("gateway-regen");
+const mirrorUrlEl = document.getElementById("mirror-url");
+const mirrorTokenEl = document.getElementById("mirror-token");
+const mirrorConnectBtn = document.getElementById("mirror-connect");
+const mirrorRefreshBtn = document.getElementById("mirror-refresh");
+const mirrorDisconnectBtn = document.getElementById("mirror-disconnect");
+const mirrorStatusEl = document.getElementById("mirror-status");
+const mirrorBarEl = document.getElementById("mirror-bar");
+const mirrorBarLabelEl = document.getElementById("mirror-bar-label");
+const mirrorBarNewBtn = document.getElementById("mirror-bar-new");
+const mirrorBarRefreshBtn = document.getElementById("mirror-bar-refresh");
+const mirrorBarDisconnectBtn = document.getElementById("mirror-bar-disconnect");
 const bgPick = document.getElementById("bg-pick");
 const bgClear = document.getElementById("bg-clear");
 const bgOpacityEl = document.getElementById("bg-opacity");
@@ -132,10 +143,13 @@ const settings = {
   gatewayEnabled: true,
   gatewayPort: 5454,
   gatewayToken: "",
+  mirrorUrl: "",
+  mirrorToken: "",
   language: "ru"
 };
 initI18n(settings.language);
 let gatewayState = null;
+let mirrorState = { status: "disconnected", sessions: [] };
 
 const pasteController = createPasteController({
   dialog: document.getElementById("paste-confirmation"),
@@ -945,7 +959,7 @@ function applyFit(tab, notifyHost = true) {
 }
 
 function reclaimDesktopFit(tab = currentTab()) {
-  if (isMobileUi() || !tab || tab.exited || !tab.remotePtyOwner) return;
+  if (isMobileUi() || !tab || tab.exited || tab.mirror || !tab.remotePtyOwner) return;
   tab.remotePtyOwner = false;
   if (isPaneVisible(tab)) applyFit(tab, true);
 }
@@ -1053,7 +1067,7 @@ cwdNotice.querySelector("button").addEventListener("click", () => {
 });
 
 function saveSessions(requestId) {
-  const payload = tabs.map((tab, index) => ({
+  const payload = tabs.filter((tab) => !tab.mirror).map((tab, index) => ({
     id: tab.id,
     title: tab.title,
     customTitle: tab.customTitle ?? null,
@@ -1102,7 +1116,7 @@ function updateSessionSwitcher() {
 }
 
 function sessionMetaText(tab) {
-  return [tab.attention && t("Signal"), tab.muted && t("Muted"), tab.pinned && "★",
+  return [tab.attention && t("Signal"), tab.muted && t("Muted"), tab.pinned && "★", tab.mirror && t("Mirror_Badge"),
     tab.exited ? t("SessionExited") : tab.shell === "wsl" ? `${tab.wslDistribution} · WSL` : tab.shell && tab.shell !== "auto" ? PROFILE_SHELLS[tab.shell] || tab.shell : shellName]
     .filter(Boolean).join(" · ");
 }
@@ -1538,7 +1552,7 @@ function removeTab(tab) {
   layouts = normalizeLayouts(layouts, tabs);
   notifications.acknowledge(tab);
   pasteController.cancel(tab);
-  if (!tab.exited) post({ type: "kill", id: tab.id });
+  if (!tab.exited || tab.mirror) post({ type: "kill", id: tab.id });
   dropWebgl(tab);
   dropCanvas(tab);
   tab.output.dispose();
@@ -1973,6 +1987,8 @@ function newTab(options = {}) {
     unread: false,
     exited: false,
     attachFailed: false,
+    mirror: Boolean(options.mirror),
+    remoteGeometry: Boolean(options.remoteGeometry),
     pane,
     paneHead,
     paneTitle,
@@ -2413,6 +2429,85 @@ function syncGatewayForm() {
   gatewayTokenEl.value = normalized.token;
   gatewayStatusEl.textContent = gatewayStatusText(gatewayState);
   gatewayHintEl.textContent = gatewayConnectHint(normalized.port, normalized.token.length > 0);
+  if (mirrorUrlEl) mirrorUrlEl.value = settings.mirrorUrl || "";
+  if (mirrorTokenEl) mirrorTokenEl.value = settings.mirrorToken || "";
+  renderMirrorControls();
+}
+
+function renderMirrorControls() {
+  const connected = mirrorState?.status === "connected";
+  const connecting = mirrorState?.status === "connecting";
+  if (mirrorStatusEl) mirrorStatusEl.textContent = mirrorStatusText(mirrorState);
+  if (mirrorConnectBtn) mirrorConnectBtn.disabled = connecting;
+  if (mirrorRefreshBtn) mirrorRefreshBtn.hidden = !connected;
+  if (mirrorDisconnectBtn) mirrorDisconnectBtn.hidden = !connected;
+  if (mirrorBarEl) mirrorBarEl.hidden = !connected || isMobileUi();
+  if (mirrorBarLabelEl) mirrorBarLabelEl.textContent = t("Mirror_BarLabel", { host: mirrorState?.host || mirrorState?.url || "" });
+}
+
+function syncMirrorState(message) {
+  mirrorState = {
+    status: message.status || "disconnected",
+    url: message.url || "",
+    host: message.host || "",
+    error: message.error || "",
+    sessions: Array.isArray(message.sessions) ? message.sessions : []
+  };
+  renderMirrorControls();
+  if (isMobileUi()) return;
+
+  const incoming = mirrorState.sessions;
+  const incomingIds = new Set(incoming.map((s) => s.id));
+  const retired = tabs.filter((tab) => tab.mirror && !incomingIds.has(tab.id));
+  for (const tab of retired) {
+    sessionOptions.cancel(tab);
+    closeController.cancel();
+    if (activeId === tab.id) {
+      searchController.close({ focus: false });
+      activeId = null;
+    }
+    pasteController.cancel(tab);
+    notifications.acknowledge(tab);
+    tabs.splice(tabs.indexOf(tab), 1);
+    dropWebgl(tab);
+    dropCanvas(tab);
+    tab.output.dispose();
+    tab.resizeObserver?.disconnect();
+    try { tab.term.dispose(); } catch {}
+    tab.pane.remove();
+  }
+
+  const created = [];
+  for (const record of incoming) {
+    const existing = tabs.find((tab) => tab.id === record.id);
+    if (existing) {
+      existing.title = record.title || existing.title;
+      Object.assign(existing, sessionMetadata(record));
+      if (record.cwd !== undefined) existing.cwd = record.cwd || undefined;
+      if (record.shell !== undefined) existing.shell = record.shell || undefined;
+      continue;
+    }
+    const tab = newTab({
+      ...record,
+      ...sessionMetadata(record),
+      mirror: true,
+      remoteGeometry: true,
+      restored: true,
+      live: true,
+      deferAttach: true,
+      skipActivate: true
+    });
+    created.push(tab);
+  }
+
+  layouts = normalizeLayouts(layouts, tabs);
+  if (!activeId) {
+    const fallback = openTabs()[0];
+    if (fallback) activate(fallback.id, { focus: false });
+  }
+  renderTabs();
+  renderPaneLayout();
+  for (const tab of created) attachLiveTab(tab);
 }
 
 function syncSettingsForm() {
@@ -2723,6 +2818,18 @@ function handleHost(message) {
     if (!activeId) activate(message.id);
     else renderPaneLayout();
     persistSessions();
+    return;
+  }
+
+  if (message.type === "mirror-state") {
+    syncMirrorState(message);
+    return;
+  }
+
+  if (message.type === "mirror-created") {
+    if (typeof message.id === "string" && tabs.some((tab) => tab.id === message.id)) {
+      activate(message.id);
+    }
     return;
   }
 
@@ -3047,6 +3154,25 @@ gatewayRegenBtn.addEventListener("click", () => {
   settings.gatewayToken = generateGatewayToken();
   syncGatewayForm();
   persistSettings();
+});
+function connectMirrorFromForm() {
+  const normalized = normalizeMirrorUrl(mirrorUrlEl?.value ?? settings.mirrorUrl);
+  settings.mirrorUrl = normalized || String(mirrorUrlEl?.value ?? "").trim();
+  settings.mirrorToken = String(mirrorTokenEl?.value ?? "");
+  if (mirrorUrlEl && normalized) mirrorUrlEl.value = normalized;
+  persistSettings();
+  mirrorState = { ...mirrorState, status: "connecting", error: "" };
+  renderMirrorControls();
+  post({ type: "mirror-connect", url: settings.mirrorUrl, token: settings.mirrorToken });
+}
+mirrorConnectBtn?.addEventListener("click", connectMirrorFromForm);
+mirrorRefreshBtn?.addEventListener("click", () => post({ type: "mirror-refresh" }));
+mirrorDisconnectBtn?.addEventListener("click", () => post({ type: "mirror-disconnect" }));
+mirrorBarRefreshBtn?.addEventListener("click", () => post({ type: "mirror-refresh" }));
+mirrorBarDisconnectBtn?.addEventListener("click", () => post({ type: "mirror-disconnect" }));
+mirrorBarNewBtn?.addEventListener("click", () => {
+  const active = currentTab();
+  post({ type: "mirror-create", cols: active?.term?.cols ?? 80, rows: active?.term?.rows ?? 24 });
 });
 bgOpacityEl.addEventListener("input", () => {
   settings.backgroundOpacity = Number(bgOpacityEl.value) / 100;
