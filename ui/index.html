@@ -215,16 +215,26 @@
         </section>
         <section id="mirror-settings" data-desktop-only aria-labelledby="mirror-title">
           <h3 id="mirror-title" class="settings-section-label">Зеркало другого ПК (Mirror)</h3>
-          <label class="field-label" for="mirror-url">Адрес шлюза (Tailscale / IP:порт)</label>
-          <input id="mirror-url" type="text" placeholder="ws://100.x.y.z:5454" autocomplete="off" spellcheck="false" />
-          <label class="field-label" for="mirror-token">Токен шлюза</label>
-          <input id="mirror-token" type="password" placeholder="Необязательно, если токен отключён" autocomplete="off" spellcheck="false" />
+          <div class="bg-row">
+            <span class="field-label" style="margin:0;flex:1">Устройства в Tailscale</span>
+            <button id="mirror-discover" type="button" class="ghost">Найти ПК</button>
+          </div>
+          <div id="mirror-peers" class="mirror-peers"></div>
           <div class="extension-update-toolbar">
-            <button id="mirror-connect" type="button">Подключиться</button>
             <button id="mirror-refresh" type="button" class="ghost" hidden>Обновить список</button>
             <button id="mirror-disconnect" type="button" class="ghost" hidden>Отключиться</button>
           </div>
           <p id="mirror-status" class="shortcut-status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <details class="mirror-manual">
+            <summary>Подключиться вручную (IP / токен)</summary>
+            <label class="field-label" for="mirror-url">Адрес шлюза (Tailscale / IP:порт)</label>
+            <input id="mirror-url" type="text" placeholder="ws://100.x.y.z:5454" autocomplete="off" spellcheck="false" />
+            <label class="field-label" for="mirror-token">Токен шлюза</label>
+            <input id="mirror-token" type="password" placeholder="Необязательно, если токен отключён" autocomplete="off" spellcheck="false" />
+            <div class="extension-update-toolbar">
+              <button id="mirror-connect" type="button">Подключиться</button>
+            </div>
+          </details>
         </section>
         <section id="shortcut-settings" data-desktop-only aria-labelledby="shortcuts-title">
           <h3 id="shortcuts-title" class="settings-section-label">Ярлыки приложения</h3>

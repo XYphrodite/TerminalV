@@ -81,6 +81,8 @@ const gatewayRegenBtn = document.getElementById("gateway-regen");
 const mirrorUrlEl = document.getElementById("mirror-url");
 const mirrorTokenEl = document.getElementById("mirror-token");
 const mirrorConnectBtn = document.getElementById("mirror-connect");
+const mirrorDiscoverBtn = document.getElementById("mirror-discover");
+const mirrorPeersEl = document.getElementById("mirror-peers");
 const mirrorRefreshBtn = document.getElementById("mirror-refresh");
 const mirrorDisconnectBtn = document.getElementById("mirror-disconnect");
 const mirrorStatusEl = document.getElementById("mirror-status");
@@ -145,11 +147,13 @@ const settings = {
   gatewayToken: "",
   mirrorUrl: "",
   mirrorToken: "",
+  mirrorTailnet: false,
   language: "ru"
 };
 initI18n(settings.language);
 let gatewayState = null;
 let mirrorState = { status: "disconnected", sessions: [] };
+let mirrorPeersState = { loading: false, peers: [], error: "" };
 
 const pasteController = createPasteController({
   dialog: document.getElementById("paste-confirmation"),
@@ -2439,10 +2443,63 @@ function renderMirrorControls() {
   const connecting = mirrorState?.status === "connecting";
   if (mirrorStatusEl) mirrorStatusEl.textContent = mirrorStatusText(mirrorState);
   if (mirrorConnectBtn) mirrorConnectBtn.disabled = connecting;
+  if (mirrorDiscoverBtn) mirrorDiscoverBtn.disabled = mirrorPeersState.loading;
   if (mirrorRefreshBtn) mirrorRefreshBtn.hidden = !connected;
   if (mirrorDisconnectBtn) mirrorDisconnectBtn.hidden = !connected;
   if (mirrorBarEl) mirrorBarEl.hidden = !connected || isMobileUi();
   if (mirrorBarLabelEl) mirrorBarLabelEl.textContent = t("Mirror_BarLabel", { host: mirrorState?.host || mirrorState?.url || "" });
+  renderMirrorPeers();
+}
+
+function renderMirrorPeers() {
+  if (!mirrorPeersEl) return;
+  mirrorPeersEl.replaceChildren();
+  if (mirrorPeersState.loading && !mirrorPeersState.peers.length) {
+    const hint = document.createElement("p");
+    hint.className = "shortcut-hint";
+    hint.textContent = t("Mirror_PeersSearching");
+    mirrorPeersEl.append(hint);
+    return;
+  }
+  if (mirrorPeersState.error) {
+    const hint = document.createElement("p");
+    hint.className = "shortcut-hint";
+    hint.textContent = mirrorPeersState.error;
+    mirrorPeersEl.append(hint);
+    return;
+  }
+  if (!mirrorPeersState.peers.length) {
+    const hint = document.createElement("p");
+    hint.className = "shortcut-hint";
+    hint.textContent = t("Mirror_PeersEmpty");
+    mirrorPeersEl.append(hint);
+    return;
+  }
+  for (const peer of mirrorPeersState.peers) {
+    const row = document.createElement("div");
+    row.className = "mirror-peer";
+    const info = document.createElement("div");
+    info.className = "mirror-peer-info";
+    const name = document.createElement("div");
+    name.className = "mirror-peer-name";
+    name.textContent = peer.name || peer.hostName || peer.ip;
+    const meta = document.createElement("div");
+    meta.className = peer.gatewayReachable && peer.approved ? "mirror-peer-meta mirror-peer-ready" : "mirror-peer-meta";
+    const statusLabel = peer.gatewayReachable
+      ? (peer.approved ? t("Mirror_PeerReady") : t("Mirror_PeerNeedsApproval"))
+      : t("Mirror_PeerNoGateway");
+    meta.textContent = `${peer.ip} · ${statusLabel}`;
+    info.append(name, meta);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    if (!peer.gatewayReachable) btn.className = "ghost";
+    btn.disabled = mirrorState?.status === "connecting";
+    btn.textContent = peer.gatewayReachable && !peer.approved ? t("Mirror_PeerRequest") : t("Mirror_PeerConnect");
+    btn.addEventListener("click", () => connectTailnetPeer(peer));
+    row.append(info, btn);
+    mirrorPeersEl.append(row);
+  }
 }
 
 function syncMirrorState(message) {
@@ -2554,6 +2611,7 @@ function openSettings() {
   settingsEl.classList.remove("hidden");
   appEl.inert = true;
   settingsClose.focus({ preventScroll: true });
+  if (!isMobileUi()) discoverMirrorPeers();
 }
 
 function closeSettings() {
@@ -2818,6 +2876,16 @@ function handleHost(message) {
     if (!activeId) activate(message.id);
     else renderPaneLayout();
     persistSessions();
+    return;
+  }
+
+  if (message.type === "mirror-peers") {
+    mirrorPeersState = {
+      loading: false,
+      peers: Array.isArray(message.peers) ? message.peers : [],
+      error: message.error || ""
+    };
+    renderMirrorControls();
     return;
   }
 
@@ -3155,16 +3223,34 @@ gatewayRegenBtn.addEventListener("click", () => {
   syncGatewayForm();
   persistSettings();
 });
+function discoverMirrorPeers() {
+  mirrorPeersState = { ...mirrorPeersState, loading: true, error: "" };
+  renderMirrorControls();
+  post({ type: "mirror-discover" });
+}
+function connectTailnetPeer(peer) {
+  settings.mirrorUrl = peer.url;
+  settings.mirrorToken = "";
+  settings.mirrorTailnet = true;
+  if (mirrorUrlEl) mirrorUrlEl.value = peer.url;
+  if (mirrorTokenEl) mirrorTokenEl.value = "";
+  persistSettings();
+  mirrorState = { ...mirrorState, status: "connecting", error: "" };
+  renderMirrorControls();
+  post({ type: "mirror-connect", url: peer.url, tailnet: true });
+}
 function connectMirrorFromForm() {
   const normalized = normalizeMirrorUrl(mirrorUrlEl?.value ?? settings.mirrorUrl);
   settings.mirrorUrl = normalized || String(mirrorUrlEl?.value ?? "").trim();
   settings.mirrorToken = String(mirrorTokenEl?.value ?? "");
+  settings.mirrorTailnet = false;
   if (mirrorUrlEl && normalized) mirrorUrlEl.value = normalized;
   persistSettings();
   mirrorState = { ...mirrorState, status: "connecting", error: "" };
   renderMirrorControls();
-  post({ type: "mirror-connect", url: settings.mirrorUrl, token: settings.mirrorToken });
+  post({ type: "mirror-connect", url: settings.mirrorUrl, token: settings.mirrorToken, tailnet: false });
 }
+mirrorDiscoverBtn?.addEventListener("click", discoverMirrorPeers);
 mirrorConnectBtn?.addEventListener("click", connectMirrorFromForm);
 mirrorRefreshBtn?.addEventListener("click", () => post({ type: "mirror-refresh" }));
 mirrorDisconnectBtn?.addEventListener("click", () => post({ type: "mirror-disconnect" }));

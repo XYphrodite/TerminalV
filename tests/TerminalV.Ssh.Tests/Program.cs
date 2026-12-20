@@ -664,6 +664,25 @@ Check("MirrorClientService normalizes gateway URLs cleanly", () =>
         throw new Exception("IsMirrorId mismatch");
 });
 
+Check("TailnetPeerDiscovery parses online Windows Tailscale peers cleanly", () =>
+{
+    var sample = """
+        {
+          "BackendState": "Running",
+          "Peer": {
+            "node1": { "HostName": "xeon", "OS": "windows", "Online": true, "TailscaleIPs": ["100.119.48.15", "fd7a::1"] },
+            "node2": { "HostName": "phone", "OS": "android", "Online": true, "TailscaleIPs": ["100.64.0.2"] },
+            "node3": { "HostName": "offline-pc", "OS": "windows", "Online": false, "TailscaleIPs": ["100.64.0.3"] }
+          }
+        }
+        """;
+    var (state, peers) = TerminalV.Gateway.TailnetPeerDiscovery.ParseStatusJson(sample);
+    if (state != "Running" || peers.Length != 1)
+        throw new Exception($"Unexpected peers count: {peers.Length}");
+    if (peers[0].HostName != "xeon" || peers[0].Ip != "100.119.48.15" || peers[0].Url != "ws://100.119.48.15:5454")
+        throw new Exception($"Unexpected peer parsed: {peers[0]}");
+});
+
 CheckAsync("PC-to-PC MirrorClientService connects to GatewayServer, attaches, writes, creates, and detaches safely", async () =>
 {
     var port = 0;

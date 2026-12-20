@@ -1120,3 +1120,14 @@ select {
   font-weight: 600;
 }
 .mirror-bar button { padding: 2px 6px; font-size: 12px; }
+.mirror-peers { display: grid; gap: 6px; margin-top: 6px; }
+.mirror-peer {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 8px; border: 1px solid var(--sidebar-edge); border-radius: 6px;
+}
+.mirror-peer-info { min-width: 0; display: grid; gap: 2px; }
+.mirror-peer-name { font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.mirror-peer-meta { font-size: 11px; opacity: 0.72; overflow-wrap: anywhere; }
+.mirror-peer-ready { color: #3ecf8e; opacity: 1; }
+.mirror-manual { margin-top: 8px; }
+.mirror-manual summary { cursor: pointer; font-size: 12px; opacity: 0.8; }

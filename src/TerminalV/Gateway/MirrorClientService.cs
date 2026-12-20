@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net.Http;
 using System.Threading.Channels;
 using TerminalV.Ssh;
 
@@ -20,6 +21,7 @@ internal sealed class MirrorClientService : IDisposable
     private readonly object _stateGate = new();
     private string? _url;
     private string? _token;
+    private bool _tailnetIdentity;
     private MirrorSessionView[] _catalog = [];
     private int _epoch;
     private bool _disposed;
@@ -75,10 +77,10 @@ internal sealed class MirrorClientService : IDisposable
         return builder.Uri.GetLeftPart(UriPartial.Authority);
     }
 
-    public async Task ConnectAsync(string? rawUrl, string? token, CancellationToken ct = default)
+    public async Task ConnectAsync(string? rawUrl, string? token, bool tailnetIdentity = false, CancellationToken ct = default)
     {
         var normalized = NormalizeUrl(rawUrl);
-        var cleanToken = string.IsNullOrWhiteSpace(token) ? null : token.Trim();
+        var cleanToken = tailnetIdentity || string.IsNullOrWhiteSpace(token) ? null : token.Trim();
 
         await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -86,11 +88,15 @@ internal sealed class MirrorClientService : IDisposable
             if (_disposed) return;
             await DisconnectCoreAsync(postState: false).ConfigureAwait(false);
 
-            var sessions = await FetchCatalogAsync(normalized, cleanToken, ct).ConfigureAwait(false);
+            if (tailnetIdentity)
+                await EnsureTailnetPairedAsync(normalized, ct).ConfigureAwait(false);
+
+            var sessions = await FetchCatalogAsync(normalized, cleanToken, tailnetIdentity, ct).ConfigureAwait(false);
             lock (_stateGate)
             {
                 _url = normalized;
                 _token = cleanToken;
+                _tailnetIdentity = tailnetIdentity;
                 _catalog = sessions;
             }
             _post(new
@@ -99,6 +105,7 @@ internal sealed class MirrorClientService : IDisposable
                 status = "connected",
                 url = normalized,
                 host = HostLabel(normalized),
+                tailnet = tailnetIdentity,
                 sessions
             });
         }
@@ -126,10 +133,12 @@ internal sealed class MirrorClientService : IDisposable
     {
         string? url;
         string? token;
+        bool tailnetIdentity;
         lock (_stateGate)
         {
             url = _url;
             token = _token;
+            tailnetIdentity = _tailnetIdentity;
         }
         if (url is null) return;
 
@@ -140,10 +149,11 @@ internal sealed class MirrorClientService : IDisposable
             {
                 url = _url;
                 token = _token;
+                tailnetIdentity = _tailnetIdentity;
             }
             if (_disposed || url is null) return;
 
-            var sessions = await FetchCatalogAsync(url, token, ct).ConfigureAwait(false);
+            var sessions = await FetchCatalogAsync(url, token, tailnetIdentity, ct).ConfigureAwait(false);
             var activeIds = sessions.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var id in _attached.Keys.ToArray())
             {
@@ -187,16 +197,18 @@ internal sealed class MirrorClientService : IDisposable
     {
         string? url;
         string? token;
+        bool tailnetIdentity;
         lock (_stateGate)
         {
             url = _url;
             token = _token;
+            tailnetIdentity = _tailnetIdentity;
         }
         if (url is null)
             throw new InvalidOperationException("Mirror не подключён.");
 
         string createdRemoteId;
-        using (var client = new GatewayControlClient(url, token))
+        using (var client = new GatewayControlClient(url, token, tailnetIdentity: tailnetIdentity))
             createdRemoteId = await client.CreateAsync(cols, rows, ct).ConfigureAwait(false);
 
         await RefreshAsync(ct).ConfigureAwait(false);
@@ -208,11 +220,13 @@ internal sealed class MirrorClientService : IDisposable
         if (!IsMirrorId(localId)) return;
         string? url;
         string? token;
+        bool tailnetIdentity;
         int epoch;
         lock (_stateGate)
         {
             url = _url;
             token = _token;
+            tailnetIdentity = _tailnetIdentity;
             epoch = _epoch;
         }
         if (_disposed || url is null)
@@ -229,6 +243,7 @@ internal sealed class MirrorClientService : IDisposable
         {
             GatewayUrl = url,
             GatewayToken = token,
+            GatewayTailnetIdentity = tailnetIdentity,
             MirrorSessionId = remoteId,
             Columns = Math.Clamp(cols, 1, 1000),
             Rows = Math.Clamp(rows, 1, 1000)
@@ -310,6 +325,7 @@ internal sealed class MirrorClientService : IDisposable
             _epoch++;
             _url = null;
             _token = null;
+            _tailnetIdentity = false;
             _catalog = [];
         }
 
@@ -341,9 +357,39 @@ internal sealed class MirrorClientService : IDisposable
         return !entry.IsDisposed;
     }
 
-    private static async Task<MirrorSessionView[]> FetchCatalogAsync(string url, string? token, CancellationToken ct)
+    private static async Task EnsureTailnetPairedAsync(string wsUrl, CancellationToken ct)
     {
-        using var client = new GatewayControlClient(url, token);
+        var baseUri = new UriBuilder(wsUrl);
+        baseUri.Scheme = baseUri.Scheme == "wss" ? "https" : "http";
+        var httpRoot = baseUri.Uri.GetLeftPart(UriPartial.Authority);
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(65) };
+        using var infoReq = new HttpRequestMessage(System.Net.Http.HttpMethod.Get, httpRoot + "/terminalv/info");
+        infoReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Tailscale");
+        using var infoResp = await http.SendAsync(infoReq, ct).ConfigureAwait(false);
+        if (infoResp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Удалённый ПК не распознал Tailscale-подключение.");
+        infoResp.EnsureSuccessStatusCode();
+
+        var infoJson = await infoResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        using (var infoDoc = System.Text.Json.JsonDocument.Parse(infoJson))
+        {
+            if (infoDoc.RootElement.TryGetProperty("approved", out var appEl)
+                && appEl.ValueKind == System.Text.Json.JsonValueKind.True)
+                return;
+        }
+
+        using var pairReq = new HttpRequestMessage(System.Net.Http.HttpMethod.Post, httpRoot + "/terminalv/pair");
+        pairReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Tailscale");
+        using var pairResp = await http.SendAsync(pairReq, ct).ConfigureAwait(false);
+        if (pairResp.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Запрос доступа отклонён на удалённом ПК.");
+        pairResp.EnsureSuccessStatusCode();
+    }
+
+    private static async Task<MirrorSessionView[]> FetchCatalogAsync(string url, string? token, bool tailnetIdentity, CancellationToken ct)
+    {
+        using var client = new GatewayControlClient(url, token, tailnetIdentity: tailnetIdentity);
         var catalog = await client.ListCatalogAsync(ct).ConfigureAwait(false);
         if (catalog.Sessions is { } items)
         {
@@ -383,6 +429,7 @@ internal sealed class MirrorClientService : IDisposable
             _epoch++;
             _url = null;
             _token = null;
+            _tailnetIdentity = false;
             _catalog = [];
         }
         foreach (var key in _attached.Keys.ToArray())

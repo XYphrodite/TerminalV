@@ -20,6 +20,7 @@ internal sealed class AppSettings
     public string GatewayToken { get; set; } = "";
     public string MirrorUrl { get; set; } = "";
     public string MirrorToken { get; set; } = "";
+    public bool MirrorTailnet { get; set; }
     public bool MobileFitMode { get; set; } = true;
     public string Language { get; set; } = "ru";
 }

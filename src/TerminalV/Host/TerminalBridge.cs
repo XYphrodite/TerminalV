@@ -467,8 +467,22 @@ internal sealed class TerminalBridge : IDisposable
             case "pick-background":
                 PickBackground();
                 break;
+            case "mirror-discover":
+                _ = Task.Run(async () =>
+                {
+                    var result = await TailnetPeerDiscovery.DiscoverAsync().ConfigureAwait(false);
+                    Post(new
+                    {
+                        type = "mirror-peers",
+                        available = result.Available,
+                        state = result.State,
+                        peers = result.Peers,
+                        error = result.Error
+                    });
+                });
+                break;
             case "mirror-connect":
-                _ = RunMirrorAsync(() => _mirror.ConnectAsync(message.Url ?? message.Uri, message.Token));
+                _ = RunMirrorAsync(() => _mirror.ConnectAsync(message.Url ?? message.Uri, message.Token, message.Tailnet));
                 break;
             case "mirror-refresh":
                 _ = RunMirrorAsync(() => _mirror.RefreshAsync());
