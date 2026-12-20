@@ -354,10 +354,10 @@ internal sealed class TerminalBridge : IDisposable
                 PostClipboard(message.RequestId);
                 break;
             case "paste-file-store":
-                StorePasteFile(message.RequestId, message.Data);
+                StorePasteFile(message.RequestId, message.Id, message.Data);
                 break;
             case "clipboard-image-store":
-                StoreClipboardImage(message.RequestId);
+                StoreClipboardImage(message.RequestId, message.Id);
                 break;
             case "clipboard-write":
                 if (!string.IsNullOrEmpty(message.Data))
@@ -1087,7 +1087,7 @@ internal sealed class TerminalBridge : IDisposable
         });
     }
 
-    private void StorePasteFile(string? requestId, string? data)
+    private void StorePasteFile(string? requestId, string? id, string? data)
     {
         if (string.IsNullOrEmpty(data))
         {
@@ -1095,11 +1095,20 @@ internal sealed class TerminalBridge : IDisposable
             return;
         }
 
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             try
             {
-                var path = PasteFileStore.Save(data);
+                string path;
+                if (MirrorClientService.IsMirrorId(id))
+                {
+                    using var ms = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(data), writable: false);
+                    path = await _mirror.UploadStreamAsync(ms, $"paste-{Guid.NewGuid():N}.txt").ConfigureAwait(false);
+                }
+                else
+                {
+                    path = PasteFileStore.Save(data);
+                }
                 Diag.Log("bridge", $"paste-file stored len={data.Length} path={path}", null);
                 Post(new { type = "paste-file-stored", requestId, path });
             }
@@ -1112,7 +1121,7 @@ internal sealed class TerminalBridge : IDisposable
     }
 
     // An image-only clipboard becomes a temp PNG; the UI pastes its path.
-    private void StoreClipboardImage(string? requestId)
+    private void StoreClipboardImage(string? requestId, string? id)
     {
         _dispatcher.BeginInvoke(() =>
         {
@@ -1133,11 +1142,24 @@ internal sealed class TerminalBridge : IDisposable
             {
                 image.Freeze();
             }
-            _ = Task.Run(() =>
+            _ = Task.Run(async () =>
             {
                 try
                 {
-                    var path = PasteFileStore.SaveImage(image);
+                    string path;
+                    if (MirrorClientService.IsMirrorId(id))
+                    {
+                        using var ms = new MemoryStream();
+                        var encoder = new PngBitmapEncoder();
+                        encoder.Frames.Add(BitmapFrame.Create(image));
+                        encoder.Save(ms);
+                        ms.Position = 0;
+                        path = await _mirror.UploadStreamAsync(ms, $"paste-{Guid.NewGuid():N}.png").ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        path = PasteFileStore.SaveImage(image);
+                    }
                     Diag.Log("bridge", $"clipboard-image stored path={path}", null);
                     Post(new { type = "paste-file-stored", requestId, path });
                 }

@@ -1647,11 +1647,12 @@ async function readClipboardForPaste() {
 // On Mobile and Mirror the bridge uploads the clipboard image to the remote
 // host's paste folder and returns that remote path.
 function storeClipboardImageAsFile() {
-  const timeoutMs = isMobileUi() ? 30000 : PASTE_FILE_STORE_TIMEOUT_MS;
+  const active = currentTab();
+  const timeoutMs = isMobileUi() || active?.mirror ? 30000 : PASTE_FILE_STORE_TIMEOUT_MS;
   return new Promise((resolve) => {
     const requestId = uuid();
     pasteFileWaiters.set(requestId, resolve);
-    post({ type: "clipboard-image-store", requestId });
+    post({ type: "clipboard-image-store", requestId, id: active?.id ?? null });
     setTimeout(() => {
       if (pasteFileWaiters.has(requestId)) {
         pasteFileWaiters.delete(requestId);
@@ -1663,11 +1664,12 @@ function storeClipboardImageAsFile() {
 }
 
 function storePasteAsFile(text) {
-  const timeoutMs = isMobileUi() ? 30000 : PASTE_FILE_STORE_TIMEOUT_MS;
+  const active = currentTab();
+  const timeoutMs = isMobileUi() || active?.mirror ? 30000 : PASTE_FILE_STORE_TIMEOUT_MS;
   return new Promise((resolve) => {
     const requestId = uuid();
     pasteFileWaiters.set(requestId, resolve);
-    post({ type: "paste-file-store", requestId, data: text });
+    post({ type: "paste-file-store", requestId, id: active?.id ?? null, data: text });
     setTimeout(() => {
       if (pasteFileWaiters.has(requestId)) {
         pasteFileWaiters.delete(requestId);

@@ -692,44 +692,59 @@ CheckAsync("PC-to-PC MirrorClientService connects to GatewayServer, attaches, wr
         port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
     }
 
-    var backend = new FakeGatewayBackend(["remote-1"]);
-    var catalog = new[] { new GatewaySessionInfo { Id = "remote-1", Title = "PowerShell", Active = true, Live = true } };
-    using var server = new TerminalV.Gateway.GatewayServer(backend, port, token: "secret-tok", sessionCatalog: () => catalog, loopbackOnly: true);
-    server.Start();
+    var uploadDir = Path.Combine(Path.GetTempPath(), "tv-mirror-upload-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(uploadDir);
+    try
+    {
+        var backend = new FakeGatewayBackend(["remote-1"]);
+        var catalog = new[] { new GatewaySessionInfo { Id = "remote-1", Title = "PowerShell", Active = true, Live = true } };
+        using var server = new TerminalV.Gateway.GatewayServer(backend, port, token: "secret-tok",
+            sessionCatalog: () => catalog, uploadDirectory: uploadDir, loopbackOnly: true);
+        server.Start();
 
-    var posted = new System.Collections.Concurrent.ConcurrentQueue<System.Text.Json.JsonElement>();
-    using var mirror = new TerminalV.Gateway.MirrorClientService(
-        payload => posted.Enqueue(System.Text.Json.JsonSerializer.SerializeToElement(payload)),
-        (_, _) => { });
+        var posted = new System.Collections.Concurrent.ConcurrentQueue<System.Text.Json.JsonElement>();
+        using var mirror = new TerminalV.Gateway.MirrorClientService(
+            payload => posted.Enqueue(System.Text.Json.JsonSerializer.SerializeToElement(payload)),
+            (_, _) => { });
 
-    await mirror.ConnectAsync($"localhost:{port}", "secret-tok");
-    if (!mirror.IsConnected || mirror.Catalog.Length != 1 || mirror.Catalog[0].Id != "mirror:remote-1")
-        throw new Exception("Mirror did not load remote catalog");
+        await mirror.ConnectAsync($"localhost:{port}", "secret-tok");
+        if (!mirror.IsConnected || mirror.Catalog.Length != 1 || mirror.Catalog[0].Id != "mirror:remote-1")
+            throw new Exception("Mirror did not load remote catalog");
 
-    await mirror.AttachAsync("mirror:remote-1", 100, 28);
-    var deadline = DateTime.UtcNow.AddSeconds(5);
-    while (DateTime.UtcNow < deadline && !posted.Any(m => m.GetProperty("type").GetString() == "data"
-        && m.GetProperty("data").GetString()!.Contains("snapshot:remote-1")))
-        await Task.Delay(20);
-    if (!posted.Any(m => m.GetProperty("type").GetString() == "data" && m.GetProperty("data").GetString()!.Contains("snapshot:remote-1")))
-        throw new Exception("Missing mirror replay snapshot");
+        await mirror.AttachAsync("mirror:remote-1", 100, 28);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && !posted.Any(m => m.GetProperty("type").GetString() == "data"
+            && m.GetProperty("data").GetString()!.Contains("snapshot:remote-1")))
+            await Task.Delay(20);
+        if (!posted.Any(m => m.GetProperty("type").GetString() == "data" && m.GetProperty("data").GetString()!.Contains("snapshot:remote-1")))
+            throw new Exception("Missing mirror replay snapshot");
 
-    mirror.Write("mirror:remote-1", "echo hi\r");
-    deadline = DateTime.UtcNow.AddSeconds(5);
-    while (DateTime.UtcNow < deadline && !backend.Writes.Contains("echo hi\r"))
-        await Task.Delay(20);
-    if (!backend.Writes.Contains("echo hi\r"))
-        throw new Exception("Mirror write did not reach GatewayServer backend");
+        using var uploadStream = new MemoryStream("mirror-png"u8.ToArray());
+        var uploadedPath = await mirror.UploadStreamAsync(uploadStream, "paste-test.png");
+        if (!uploadedPath.StartsWith(uploadDir, StringComparison.OrdinalIgnoreCase) || File.ReadAllText(uploadedPath) != "mirror-png")
+            throw new Exception($"Unexpected mirror uploaded path/content: {uploadedPath}");
 
-    // Detaching locally must NOT kill the remote PC's session.
-    mirror.Detach("mirror:remote-1");
-    await Task.Delay(50);
-    if (backend.Kills.Count != 0)
-        throw new Exception("Detaching mirror tab killed remote session");
+        mirror.Write("mirror:remote-1", "echo hi\r");
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && !backend.Writes.Contains("echo hi\r"))
+            await Task.Delay(20);
+        if (!backend.Writes.Contains("echo hi\r"))
+            throw new Exception("Mirror write did not reach GatewayServer backend");
 
-    await mirror.DisconnectAsync();
-    if (mirror.IsConnected)
-        throw new Exception("Mirror remained connected after DisconnectAsync");
+        // Detaching locally must NOT kill the remote PC's session.
+        mirror.Detach("mirror:remote-1");
+        await Task.Delay(50);
+        if (backend.Kills.Count != 0)
+            throw new Exception("Detaching mirror tab killed remote session");
+
+        await mirror.DisconnectAsync();
+        if (mirror.IsConnected)
+            throw new Exception("Mirror remained connected after DisconnectAsync");
+    }
+    finally
+    {
+        try { Directory.Delete(uploadDir, recursive: true); } catch { }
+    }
 });
 
 Console.WriteLine($"Ssh checks: {passed} passed, {failed} failed.");

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO;
 using System.Net.Http;
 using System.Threading.Channels;
 using TerminalV.Ssh;
@@ -301,6 +302,24 @@ internal sealed class MirrorClientService : IDisposable
     {
         if (_attached.TryRemove(localId, out var entry))
             _ = entry.DisposeAsync();
+    }
+
+    public async Task<string> UploadStreamAsync(Stream content, string fileName, CancellationToken ct = default)
+    {
+        string? url;
+        string? token;
+        bool tailnetIdentity;
+        lock (_stateGate)
+        {
+            url = _url;
+            token = _token;
+            tailnetIdentity = _tailnetIdentity;
+        }
+        if (url is null)
+            throw new InvalidOperationException("Mirror не подключён.");
+
+        using var client = new GatewayControlClient(url, token, tailnetIdentity: tailnetIdentity);
+        return await client.UploadAsync(content, fileName, cancellationToken: ct).ConfigureAwait(false);
     }
 
     public async Task DisconnectAsync()
